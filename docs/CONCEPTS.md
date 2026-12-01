@@ -6,6 +6,7 @@ Chaque ligne : la notion, le fichier où elle apparaît, et le chapitre du livre
 | Notion | Fichier | Chapitre |
 |---|---|---|
 | Espace de travail Cargo (plusieurs paquets, un seul `Cargo.lock`) | `Cargo.toml` | [ch14-03](https://doc.rust-lang.org/stable/book/ch14-03-cargo-workspaces.html) |
+| Commentaires de documentation (`///` sur un élément, `//!` en tête de module), lus par `cargo doc` : le « pourquoi » du code vit là, pas dans des commentaires `//` | `crates/spacejo-core/src/game.rs`, `src/handlers.rs` | [ch14-02](https://doc.rust-lang.org/stable/book/ch14-02-publishing-to-crates-io.html#making-useful-documentation-comments) |
 | Modules et `pub use` | `crates/spacejo-core/src/lib.rs` | [ch07-02](https://doc.rust-lang.org/stable/book/ch07-02-defining-modules-to-control-scope-and-privacy.html) |
 | Enum avec données (`Column::Present(Vec<Cell>)`, `Phase::Playing(Turn)`, `Notice::Chat(i64)`) | `crates/spacejo-core/src/grid.rs`, `game.rs`, `src/events.rs` | [ch06-01](https://doc.rust-lang.org/stable/book/ch06-01-defining-an-enum.html) |
 | `match` et motifs (couples, gardes `if`) | `crates/spacejo-core/src/scoring.rs`, `game.rs` | [ch06-02](https://doc.rust-lang.org/stable/book/ch06-02-match.html) |
