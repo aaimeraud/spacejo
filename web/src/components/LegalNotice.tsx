@@ -1,13 +1,11 @@
-// Mentions légales. SpaceJo est un projet personnel et scolaire, open source et non commercial, édité à titre non
-// professionnel : la loi (LCEN, art. 1-1 II) permet alors à l'éditeur de rester anonyme en ne publiant que
-// l'identité et l'adresse de l'hébergeur, à condition de lui avoir donné ses propres coordonnées.
-// Décision et sources : docs/decisions/2026-11-04-mentions-legales.md.
 import { CONTACT_EMAIL, GITHUB_REPO } from "../config";
 import { WizardFrame } from "./wizard/RuleSteps";
 
 const REPO_URL = `https://github.com/${GITHUB_REPO}`;
 const ISSUES_URL = `${REPO_URL}/issues`;
 
+/** Mentions légales. Projet édité à titre non professionnel : la loi (LCEN, art. 1-1 II) permet à l'éditeur de rester
+ * anonyme en ne publiant que l'identité de l'hébergeur (docs/decisions/2026-11-04-mentions-legales.md). */
 export function LegalNotice({ onClose, onPrivacy }: { onClose: () => void; onPrivacy: () => void }) {
   return (
     <WizardFrame index={0} total={1} title="Mentions légales" onBack={onClose}>

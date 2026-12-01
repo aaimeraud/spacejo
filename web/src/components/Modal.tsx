@@ -1,5 +1,3 @@
-// Fenêtre par-dessus l'écran (scores, détail des règles, modification des réglages). Seul son contenu peut
-// défiler si besoin ; la page, elle, reste figée. Échap ou le bouton de fermeture la ferment.
 import { useEffect, useId, useRef, type ReactNode } from "react";
 import { X } from "lucide-react";
 
@@ -12,11 +10,12 @@ interface Props {
   wide?: boolean;
 }
 
+/** Fenêtre par-dessus l'écran (scores, détail des règles, modification des réglages). Seul son contenu peut défiler ;
+ * la page reste figée. Échap ou le bouton de fermeture la ferment ; le focus y entre, puis revient d'où il venait. */
 export function Modal({ title, onClose, children, footer, wide = false }: Props) {
   const titleId = useId();
   const dialog = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    // Le focus entre dans la fenêtre, et y revient d'où il venait à la fermeture.
     const previous = document.activeElement as HTMLElement | null;
     dialog.current?.focus();
     const onKey = (event: KeyboardEvent) => {

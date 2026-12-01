@@ -1,14 +1,13 @@
-// Messages de départ montrés à tous : comparer la vue précédente et la nouvelle suffit (le serveur dit qui a
-// abandonné ; au salon, un joueur qui part disparaît simplement de la liste).
 import type { GameView } from "../api/types";
 
 /** Messages à afficher entre deux vues : « X a abandonné la partie » pendant une partie, « X a quitté le salon »
- * au salon (qu'il soit parti ou que l'hôte l'ait retiré). Rien pour soi-même, ni à la première vue. */
+ * au salon (qu'il soit parti ou que l'hôte l'ait retiré). Rien pour soi-même, ni à la première vue.
+ * Au salon, les places se décalent : on compare les noms, en les décomptant (deux joueurs peuvent porter le même).
+ * Pendant la partie, on compare joueur par joueur ; un joueur qui n'a pas voté pour la manche suivante la quitte au
+ * lancement (le serveur le marque `abandoned`) : on le dit autrement. */
 export function departureNotices(previous: GameView | null, next: GameView): string[] {
   if (previous === null) return [];
   if (previous.phase === "Lobby" && next.phase === "Lobby") {
-    // Au salon, les places se décalent : on compare les noms (deux joueurs peuvent porter le même nom, d'où le
-    // décompte plutôt qu'un simple ensemble).
     const remaining = new Map<string, number>();
     for (const player of next.players) remaining.set(player.name, (remaining.get(player.name) ?? 0) + 1);
     const notices: string[] = [];
@@ -19,8 +18,6 @@ export function departureNotices(previous: GameView | null, next: GameView): str
     }
     return notices;
   }
-  // Pendant la partie, les places ne bougent plus : on compare joueur par joueur. Un joueur qui n'a pas voté pour la
-  // manche suivante la quitte au lancement (le serveur le marque `abandoned`) : on le dit autrement.
   const message = newRound(previous, next) ? "ne joue pas la manche suivante." : "a abandonné la partie.";
   return next.players
     .filter((player) => player.abandoned && player.id !== next.me && previous.players[player.id]?.abandoned === false)

@@ -1,10 +1,3 @@
-// Avis de changement poussés par le serveur (server-sent events, route `GET /api/events`, voir
-// docs/CONTRACT.md). Le navigateur garde une connexion ouverte et reçoit le numéro de chaque nouvelle
-// version de la partie ; il relit alors l'état aussitôt, au lieu d'attendre le prochain polling. De même, un
-// évènement `chat` donne le numéro d'un nouveau message : le navigateur relit alors les messages ; un évènement
-// `reaction`, celui d'un message dont les réactions ont changé.
-// `EventSource` se reconnecte tout seul si la connexion tombe.
-
 export interface GameEventHandlers {
   /** Une nouvelle version de la partie existe. */
   onVersion: (version: number) => void;
@@ -16,8 +9,10 @@ export interface GameEventHandlers {
   onLive: (live: boolean) => void;
 }
 
-/** Écoute les avis de la partie `code`. Renvoie la fonction qui ferme le flux. Sans `EventSource`
- * (navigateur très ancien, tests), ne fait rien : le polling suffit. */
+/** Écoute les avis de changement de la partie `code`, poussés par le serveur (server-sent events, `GET /api/events`,
+ * docs/CONTRACT.md) : on relit aussitôt au lieu d'attendre le prochain polling. `EventSource` se reconnecte tout seul
+ * si la connexion tombe. Renvoie la fonction qui ferme le flux. Sans `EventSource` (navigateur très ancien, tests),
+ * ne fait rien : le polling suffit. */
 export function listenGameEvents(code: string, handlers: GameEventHandlers): () => void {
   if (typeof EventSource === "undefined") return () => undefined;
   const source = new EventSource(`/api/events?code=${encodeURIComponent(code)}`);

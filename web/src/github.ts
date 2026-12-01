@@ -1,7 +1,3 @@
-// Version et dernier commit du jeu, lus sur le dépôt public GitHub, pour le bas de l'accueil. Le navigateur appelle
-// directement l'API REST de GitHub (sans jeton : le dépôt est public). Cette API n'accepte que 60 requêtes par heure
-// et par adresse : le résultat est gardé `GITHUB_CACHE_MS` dans `localStorage`. Si GitHub ne répond pas, l'accueil
-// n'affiche simplement rien. Voir docs/decisions/2026-11-04-version-sur-accueil.md.
 import { GITHUB_API, GITHUB_BRANCH, GITHUB_CACHE_KEY, GITHUB_CACHE_MS, GITHUB_REPO } from "./config";
 import type { KeyValueStorage } from "./session";
 
@@ -82,8 +78,11 @@ function parseCached<T extends CommitInfo | ReleaseInfo>(value: unknown, key: "s
   return value as unknown as T;
 }
 
-/** Version et dernier commit : depuis le cache s'il est frais, sinon depuis GitHub (puis mis en cache, si les
- * deux réponses sont arrivées). Ne lève jamais d'erreur. */
+/** Version et dernier commit du jeu, pour le bas de l'accueil : depuis le cache s'il est frais, sinon depuis l'API
+ * REST de GitHub (sans jeton : le dépôt est public), puis mis en cache si les deux réponses sont arrivées. L'API
+ * n'accepte que 60 requêtes par heure et par adresse, d'où le cache. Ne lève jamais d'erreur : si GitHub ne répond
+ * pas, ou si le stockage est plein ou bloqué, on se passe du résultat ou du cache.
+ * Voir docs/decisions/2026-11-04-version-sur-accueil.md. */
 export async function loadRepoStatus(fetcher: Fetcher, storage: KeyValueStorage, now: number): Promise<RepoStatus> {
   const cached = readCache(storage, now);
   if (cached !== null) return cached;
@@ -96,9 +95,7 @@ export async function loadRepoStatus(fetcher: Fetcher, storage: KeyValueStorage,
   if (status.commit !== null && status.release !== null) {
     try {
       storage.setItem(GITHUB_CACHE_KEY, JSON.stringify({ savedAt: now, ...status }));
-    } catch {
-      // Stockage plein ou bloqué (navigation privée) : on se passe du cache.
-    }
+    } catch {}
   }
   return status;
 }

@@ -1,7 +1,3 @@
-// Politique de confidentialité : l'information due aux joueurs sur leurs données personnelles (RGPD, art. 13), et le
-// stockage dans le navigateur (loi Informatique et Libertés, art. 82). Elle décrit ce que fait le code ACTUEL : toute
-// évolution des données enregistrées (classement, comptes…) doit mettre cette page à jour dans le même commit.
-// Décision et sources : docs/decisions/2026-11-05-politique-de-confidentialite.md.
 import {
   CHAT_KEPT_AFTER_GAME_OVER_MINUTES,
   CONTACT_EMAIL,
@@ -75,6 +71,10 @@ const SERVER_DATA: Row[] = [
   },
 ];
 
+/** Politique de confidentialité : l'information due aux joueurs sur leurs données (RGPD, art. 13) et le stockage dans
+ * le navigateur (loi Informatique et Libertés, art. 82). Elle décrit le code ACTUEL : toute évolution des données
+ * enregistrées doit la mettre à jour dans le même commit (docs/decisions/2026-11-05-politique-de-confidentialite.md).
+ * Une fiche par donnée plutôt qu'un tableau : quatre colonnes ne tiennent pas sur un téléphone. */
 export function PrivacyPolicy({ onClose }: { onClose: () => void }) {
   return (
     <WizardFrame index={0} total={1} title="Confidentialité" subtitle={`Mise à jour : ${UPDATED_ON}`} onBack={onClose}>
@@ -99,7 +99,6 @@ export function PrivacyPolicy({ onClose }: { onClose: () => void }) {
 
         <section>
           <h3>Données enregistrées par le serveur</h3>
-          {/* Une fiche par donnée plutôt qu'un tableau : quatre colonnes ne tiennent pas sur un téléphone. */}
           <ul className="legal-data">
             {SERVER_DATA.map((row) => (
               <li key={row.data}>

@@ -1,5 +1,3 @@
-// Icônes (bibliothèque Lucide, licence ISC) associées aux réglages et aux préréglages. Elles sont
-// décoratives : le texte à côté porte toujours l'information.
 import {
   Coffee,
   Dices,
@@ -17,6 +15,7 @@ import {
 } from "lucide-react";
 import type { ChoiceKey, Preset } from "../rulesInfo";
 
+/** Icônes Lucide (licence ISC) des réglages. Décoratives : le texte à côté porte toujours l'information. */
 export const RULE_ICONS: Record<ChoiceKey | "end_score", LucideIcon> = {
   penalty: Zap,
   penalty_scope: Scale,
@@ -28,6 +27,7 @@ export const RULE_ICONS: Record<ChoiceKey | "end_score", LucideIcon> = {
   end_score: Flag,
 };
 
+/** Icônes Lucide des préréglages, décoratives elles aussi. */
 export const PRESET_ICONS: Record<Preset["id"] | "custom", LucideIcon> = {
   official: Sparkles,
   relaxed: Coffee,

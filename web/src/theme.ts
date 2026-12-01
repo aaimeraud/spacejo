@@ -1,9 +1,7 @@
-// Thème clair ou sombre. Par défaut, celui du système (`prefers-color-scheme`) ; un choix explicite de
-// l'utilisateur est gardé dans `localStorage` et l'emporte. Le thème s'applique par l'attribut
-// `data-theme` de <html>, que lit styles.css.
 import { THEME_KEY } from "./config";
 import type { KeyValueStorage } from "./session";
 
+/** Thème clair ou sombre, appliqué par l'attribut `data-theme` de <html> que lit styles.css. */
 export type Theme = "light" | "dark";
 
 /** Thème choisi explicitement, ou `null` s'il faut suivre le système. */
@@ -21,18 +19,17 @@ export function resolveTheme(stored: Theme | null, systemPrefersLight: boolean):
   return stored ?? (systemPrefersLight ? "light" : "dark");
 }
 
+/** Garde le choix explicite, qui l'emporte sur le système ; stockage indisponible : il vaut pour cette visite. */
 export function saveTheme(storage: KeyValueStorage, theme: Theme): void {
   try {
     storage.setItem(THEME_KEY, theme);
-  } catch {
-    // Stockage indisponible : le thème vaut pour cette visite seulement.
-  }
+  } catch {}
 }
 
-/** Applique le thème à la page (lu par styles.css). */
+/** Applique le thème à la page (lu par styles.css), et colore la barre du navigateur (et la barre d'état de
+ * l'application installée) comme le fond. */
 export function applyTheme(theme: Theme): void {
   document.documentElement.dataset.theme = theme;
-  // Barre du navigateur (et barre d'état de l'application installée) de la couleur du fond.
   document.querySelector('meta[name="theme-color"]')?.setAttribute("content", THEME_BACKGROUND[theme]);
 }
 

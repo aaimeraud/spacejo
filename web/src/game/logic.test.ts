@@ -1,50 +1,24 @@
 import { describe, expect, it } from "vitest";
-import type { ColumnView, GameView, PlayerView } from "../api/types";
-import { OFFICIAL_RULES } from "../rulesInfo";
-import { awaitingMe, hint, nextRoundStatus, ranking, slotAction, slotLabel } from "./logic";
-
-const column = (...values: (number | null)[]): ColumnView => ({
-  kind: "Present",
-  slots: values.map((v) => (v === null ? { kind: "Hidden" } : { kind: "Visible", value: v })),
-});
-
-const player = (id: number, overrides: Partial<PlayerView> = {}): PlayerView => ({
-  id,
-  name: `P${id}`,
-  total_score: 0,
-  initial_reveals: 2,
-  missed_turns: 0,
-  eliminated: false,
-  abandoned: false,
-  grid: [column(5, null, null), column(null, null, null), { kind: "Removed" }, column(1, 2, 3)],
-  ...overrides,
-});
-
-const baseView = (overrides: Partial<GameView> = {}): GameView => ({
-  me: 0,
-  host: 0,
-  phase: "Playing",
-  round: 1,
-  rules: OFFICIAL_RULES,
-  players: [player(0), player(1)],
-  current_player: 0,
-  finisher: null,
-  held: null,
-  draw_pile_count: 100,
-  discard_top: 4,
-  discard_count: 1,
-  rounds: [],
-  winners: [],
-  next_round_votes: [],
-  next_round_decider: 0,
-  ...overrides,
-});
+import type { GameView } from "../api/types";
+import { baseView, player } from "../test/fixtures";
+import {
+  amHost,
+  awaitingMe,
+  eliminationLabel,
+  hint,
+  isConnected,
+  nextRoundStatus,
+  ranking,
+  samePresenceInfo,
+  slotAction,
+  slotLabel,
+} from "./logic";
 
 describe("slotAction", () => {
   it("retourne une carte cachée pendant la mise en place", () => {
     const view = baseView({ phase: "InitialReveal", current_player: null, players: [player(0, { initial_reveals: 1 }), player(1)] });
     expect(slotAction(view, "swap", 1, 0)).toEqual({ type: "RevealInitial", column: 1, row: 0 });
-    expect(slotAction(view, "swap", 0, 0)).toBeNull(); // déjà visible
+    expect(slotAction(view, "swap", 0, 0)).toBeNull();
   });
 
   it("ne fait rien après les 2 retournements", () => {
@@ -62,7 +36,7 @@ describe("slotAction", () => {
     const view = baseView({ held: { source: "Pile", value: 7 } });
     expect(slotAction(view, "swap", 0, 0)).toEqual({ type: "SwapHeld", column: 0, row: 0 });
     expect(slotAction(view, "reveal", 0, 1)).toEqual({ type: "DiscardHeldAndReveal", column: 0, row: 1 });
-    expect(slotAction(view, "reveal", 0, 0)).toBeNull(); // carte visible : rien à retourner
+    expect(slotAction(view, "reveal", 0, 0)).toBeNull();
   });
 
   it("une carte prise sur la défausse s'échange toujours", () => {
@@ -143,5 +117,33 @@ describe("vote pour la manche suivante", () => {
   it("un joueur éliminé ne vote pas", () => {
     const view = roundOver({ me: 2, players: [player(0), player(1), player(2, { eliminated: true })] });
     expect(nextRoundStatus(view).role).toBe("out");
+  });
+});
+
+describe("petites aides", () => {
+  it("reconnaît l'hôte", () => {
+    expect(amHost(baseView())).toBe(true);
+    expect(amHost(baseView({ me: 1 }))).toBe(false);
+  });
+
+  it("suppose connecté un joueur sans information de présence", () => {
+    const presence = [{ player: 1, connected: false }];
+    expect(isConnected(presence, 1)).toBe(false);
+    expect(isConnected(presence, 0)).toBe(true);
+  });
+
+  it("dit pourquoi un joueur ne joue plus", () => {
+    expect(eliminationLabel(player(0, { eliminated: true }))).toBe("éliminé");
+    expect(eliminationLabel(player(0, { eliminated: true, abandoned: true }))).toBe("a abandonné");
+  });
+
+  it("compare présence, attente et visibilité par leur contenu", () => {
+    const waiting = { player: 1, seconds_left: 10, missed_turns: 0, max_missed_turns: 2 };
+    const info = { presence: [{ player: 0, connected: true }], waiting, public: false };
+    expect(samePresenceInfo(info, { ...info, presence: [{ player: 0, connected: true }], waiting: { ...waiting } })).toBe(true);
+    expect(samePresenceInfo(info, { ...info, waiting: { ...waiting, seconds_left: 9 } })).toBe(false);
+    expect(samePresenceInfo(info, { ...info, waiting: null })).toBe(false);
+    expect(samePresenceInfo(info, { ...info, presence: [{ player: 0, connected: false }] })).toBe(false);
+    expect(samePresenceInfo(info, { ...info, public: true })).toBe(false);
   });
 });

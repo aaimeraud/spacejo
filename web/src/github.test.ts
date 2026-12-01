@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { GITHUB_CACHE_KEY, GITHUB_CACHE_MS } from "./config";
 import { loadRepoStatus, parseCommit, parseRelease, type RepoStatus } from "./github";
 import type { KeyValueStorage } from "./session";
+import { memoryStorage } from "./test/fixtures";
 
 const COMMIT = {
   sha: "0ceeadf0afb96dda183b1e3ceaf69234df20236a",
@@ -9,16 +10,6 @@ const COMMIT = {
   commit: { message: "chore(release): v1.3.0\n\nCorps du message", committer: { date: "2026-11-04T15:05:45Z" } },
 };
 const RELEASE = { tag_name: "v1.3.0", html_url: "https://github.com/aaimeraud/spacejo/releases/tag/v1.3.0" };
-
-function memoryStorage(): KeyValueStorage & { data: Map<string, string> } {
-  const data = new Map<string, string>();
-  return {
-    data,
-    getItem: (key) => data.get(key) ?? null,
-    setItem: (key, value) => void data.set(key, value),
-    removeItem: (key) => void data.delete(key),
-  };
-}
 
 /** Faux `fetch` : répond selon la fin de l'adresse, et compte les appels. */
 function fakeGitHub(responses: { commit?: unknown; release?: unknown; status?: number }) {
@@ -64,12 +55,10 @@ describe("lecture avec cache", () => {
     expect(status.release?.tag).toBe("v1.3.0");
     expect(github.calls).toHaveLength(2);
 
-    // Avant la fin du délai : aucune nouvelle requête.
     const again = await loadRepoStatus(github.fetcher, storage, now + GITHUB_CACHE_MS - 1);
     expect(again).toEqual(status);
     expect(github.calls).toHaveLength(2);
 
-    // Après : on redemande.
     await loadRepoStatus(github.fetcher, storage, now + GITHUB_CACHE_MS + 1);
     expect(github.calls).toHaveLength(4);
   });

@@ -1,7 +1,5 @@
-// Sur téléphone, un seul adversaire est montré en grand. Lequel ? Indépendant du rendu, donc testable.
-
 /**
- * Adversaire à montrer en grand.
+ * Adversaire à montrer en grand sur téléphone, où un seul est visible à la fois.
  * - `opponents` : identifiants des adversaires, dans l'ordre du tour (après moi) ;
  * - `current` : joueur dont c'est le tour (`null` hors des tours de jeu) ;
  * - `pinned` : adversaire choisi à la main, ou `null` ;

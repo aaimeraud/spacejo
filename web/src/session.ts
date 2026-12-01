@@ -1,7 +1,6 @@
-// Session du joueur : code de partie, jeton secret et identifiant, gardés dans le navigateur pour
-// survivre à un rechargement de page. Le jeton n'est jamais affiché.
 import { KNOWN_SESSIONS_KEY, MAX_KNOWN_SESSIONS, SESSION_STORAGE_KEY } from "./config";
 
+/** Session du joueur, gardée dans le navigateur pour survivre à un rechargement. Le jeton n'est jamais affiché. */
 export interface Session {
   code: string;
   token: string;
@@ -12,6 +11,11 @@ export interface Session {
 export interface KnownSession extends Session {
   name: string;
   savedAt: number;
+}
+
+/** Session seule d'une partie mémorisée (sans son nom ni sa date). */
+export function toSession(known: KnownSession): Session {
+  return { code: known.code, token: known.token, playerId: known.playerId };
 }
 
 function isSession(value: unknown): value is Session {
@@ -27,6 +31,7 @@ export interface KeyValueStorage {
   removeItem(key: string): void;
 }
 
+/** Session de cet onglet, ou `null` (absente, illisible ou stockage indisponible). */
 export function loadSession(storage: KeyValueStorage): Session | null {
   try {
     const raw = storage.getItem(SESSION_STORAGE_KEY);
@@ -38,20 +43,19 @@ export function loadSession(storage: KeyValueStorage): Session | null {
   }
 }
 
+/** Garde la session. Si le stockage est indisponible (navigation privée…), la partie continue, sans reprise après
+ * rechargement. */
 export function saveSession(storage: KeyValueStorage, session: Session): void {
   try {
     storage.setItem(SESSION_STORAGE_KEY, JSON.stringify(session));
-  } catch {
-    // Stockage indisponible (navigation privée…) : la partie continue, sans reprise après rechargement.
-  }
+  } catch {}
 }
 
+/** Oublie la session de cet onglet (sans erreur si le stockage est indisponible). */
 export function clearSession(storage: KeyValueStorage): void {
   try {
     storage.removeItem(SESSION_STORAGE_KEY);
-  } catch {
-    // Rien à faire.
-  }
+  } catch {}
 }
 
 function isKnownSession(value: unknown): value is KnownSession {
@@ -72,15 +76,14 @@ export function knownSessions(storage: KeyValueStorage): KnownSession[] {
   }
 }
 
-/** Mémorise (ou rafraîchit) une partie. `now` est passé en paramètre pour des tests déterministes. */
+/** Mémorise (ou rafraîchit) une partie ; si le stockage est indisponible, on ne pourra simplement pas la reprendre.
+ * `now` est passé en paramètre pour des tests déterministes. */
 export function rememberSession(storage: KeyValueStorage, session: Session, name: string, now: number): void {
   const others = knownSessions(storage).filter((s) => s.code !== session.code);
   const list = [{ ...session, name, savedAt: now }, ...others].slice(0, MAX_KNOWN_SESSIONS);
   try {
     storage.setItem(KNOWN_SESSIONS_KEY, JSON.stringify(list));
-  } catch {
-    // Pas de mémorisation possible : on ne pourra simplement pas reprendre cette partie.
-  }
+  } catch {}
 }
 
 /** Oublie une partie (quittée, terminée, ou refusée par le serveur). */
@@ -88,8 +91,6 @@ export function forgetSession(storage: KeyValueStorage, code: string): void {
   const list = knownSessions(storage).filter((s) => s.code !== code);
   try {
     storage.setItem(KNOWN_SESSIONS_KEY, JSON.stringify(list));
-  } catch {
-    // Rien à faire.
-  }
+  } catch {}
 }
 

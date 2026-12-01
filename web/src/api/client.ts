@@ -1,5 +1,3 @@
-// Client HTTP de l'API (docs/CONTRACT.md). Il n'envoie que des intentions et des réglages ;
-// l'état affiché vient toujours du serveur.
 import type {
   Action,
   ChatMessages,
@@ -13,6 +11,7 @@ import type {
   WriteResponse,
 } from "./types";
 
+/** En-tête HTTP qui porte le jeton secret du joueur. */
 export const TOKEN_HEADER = "X-Player-Token";
 
 /** Erreur renvoyée par l'API (ou erreur réseau, avec le code `network`). */
@@ -46,6 +45,8 @@ function isErrorBody(value: unknown): value is ErrorBody {
 /** Fonction `fetch` utilisée (remplaçable dans les tests). */
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
+/** Client HTTP de l'API (docs/CONTRACT.md). Il n'envoie que des intentions et des réglages : l'état affiché vient
+ * toujours du serveur. */
 export class SpaceJoApi {
   private readonly fetcher: FetchLike;
 
@@ -77,104 +78,92 @@ export class SpaceJoApi {
     return body as T;
   }
 
-  /** Crée une partie ; `isPublic` : elle sera listée sur l'accueil de tous (privée sinon). */
+  private post<T>(path: string, body: unknown, token?: string): Promise<T> {
+    return this.request(path, { method: "POST", body: JSON.stringify(body) }, token);
+  }
+
+  private get<T>(path: string, token?: string): Promise<T> {
+    return this.request(path, { method: "GET" }, token);
+  }
+
+  /** Crée une partie ; `isPublic` : elle sera listée sur l'accueil de tous (privée sinon). Les champs facultatifs
+   * sont omis quand ils valent leur défaut côté serveur (règles officielles, partie privée). */
   create(name: string, rules?: Rules, isPublic = false): Promise<JoinedResponse> {
-    // Champs facultatifs omis quand ils valent leur défaut côté serveur (règles officielles, partie privée).
     const body: { name: string; rules?: Rules; public?: boolean } = { name };
     if (rules !== undefined) body.rules = rules;
     if (isPublic) body.public = true;
-    return this.request("/api/create", { method: "POST", body: JSON.stringify(body) });
+    return this.post("/api/create", body);
   }
 
   /** L'hôte rend la partie publique ou privée (au salon seulement). */
   setVisibility(code: string, token: string, expectedVersion: number, isPublic: boolean): Promise<WriteResponse> {
-    return this.request(
-      "/api/visibility",
-      { method: "POST", body: JSON.stringify({ code, expected_version: expectedVersion, public: isPublic }) },
-      token,
-    );
+    return this.post("/api/visibility", { code, expected_version: expectedVersion, public: isPublic }, token);
   }
 
   /** Quitter la partie : au salon, on en est retiré ; pendant la partie, on abandonne (vu par tous). */
   leave(code: string, token: string): Promise<{ version: number }> {
-    return this.request("/api/leave", { method: "POST", body: JSON.stringify({ code }) }, token);
+    return this.post("/api/leave", { code }, token);
   }
 
   /** L'hôte retire un joueur du salon. */
   kick(code: string, token: string, expectedVersion: number, player: number): Promise<WriteResponse> {
-    return this.request(
-      "/api/kick",
-      { method: "POST", body: JSON.stringify({ code, expected_version: expectedVersion, player }) },
-      token,
-    );
+    return this.post("/api/kick", { code, expected_version: expectedVersion, player }, token);
   }
 
   /** Envoie un message dans le chat de la partie. */
   say(code: string, token: string, text: string): Promise<ChatSent> {
-    return this.request("/api/chat", { method: "POST", body: JSON.stringify({ code, text }) }, token);
+    return this.post("/api/chat", { code, text }, token);
   }
 
   /** Pose, change ou retire (`null`) ma réaction au message `message` ; renvoie le message à jour. */
   react(code: string, token: string, message: number, reaction: ReactionName | null): Promise<ChatSent> {
-    return this.request("/api/react", { method: "POST", body: JSON.stringify({ code, message, reaction }) }, token);
+    return this.post("/api/react", { code, message, reaction }, token);
   }
 
   /** Messages du chat plus récents que `after` (les derniers si `after` vaut 0). */
   messages(code: string, token: string, after: number): Promise<ChatMessages> {
-    const params = new URLSearchParams({ code, after: String(after) });
-    return this.request(`/api/messages?${params.toString()}`, { method: "GET" }, token);
+    return this.get(`/api/messages?${new URLSearchParams({ code, after: String(after) }).toString()}`, token);
   }
 
   /** Parties publiques que l'on peut rejoindre (sans jeton). */
   publicGames(): Promise<PublicGamesResponse> {
-    return this.request("/api/public-games", { method: "GET" });
+    return this.get("/api/public-games");
   }
 
+  /** Rejoint une partie avec son code. */
   join(code: string, name: string): Promise<JoinedResponse> {
-    return this.request("/api/join", { method: "POST", body: JSON.stringify({ code, name }) });
+    return this.post("/api/join", { code, name });
   }
 
+  /** L'hôte modifie les règles (au salon seulement). */
   updateRules(code: string, token: string, expectedVersion: number, rules: Rules): Promise<WriteResponse> {
-    return this.request(
-      "/api/rules",
-      { method: "POST", body: JSON.stringify({ code, expected_version: expectedVersion, rules }) },
-      token,
-    );
+    return this.post("/api/rules", { code, expected_version: expectedVersion, rules }, token);
   }
 
+  /** L'hôte lance la partie. */
   start(code: string, token: string, expectedVersion: number): Promise<WriteResponse> {
-    return this.request(
-      "/api/start",
-      { method: "POST", body: JSON.stringify({ code, expected_version: expectedVersion }) },
-      token,
-    );
+    return this.post("/api/start", { code, expected_version: expectedVersion }, token);
   }
 
+  /** Envoie un coup. */
   act(code: string, token: string, expectedVersion: number, action: Action): Promise<WriteResponse> {
-    return this.request(
-      "/api/action",
-      { method: "POST", body: JSON.stringify({ code, expected_version: expectedVersion, action }) },
-      token,
-    );
+    return this.post("/api/action", { code, expected_version: expectedVersion, action }, token);
   }
 
   /** L'hôte passe le tour du joueur absent qui bloque la partie, sans attendre la fin du délai. */
   skip(code: string, token: string, expectedVersion: number, player: number): Promise<WriteResponse> {
-    return this.request(
-      "/api/skip",
-      { method: "POST", body: JSON.stringify({ code, expected_version: expectedVersion, player }) },
-      token,
-    );
+    return this.post("/api/skip", { code, expected_version: expectedVersion, player }, token);
   }
 
   /** Contrôle de santé : ne touche pas à la base. Sert aussi à réveiller le serveur (voir App.tsx). */
   health(): Promise<{ status: string }> {
-    return this.request("/api/health", { method: "GET" });
+    return this.get("/api/health");
   }
 
+  /** Relit l'état ; avec `knownVersion`, le serveur ne renvoie la vue que si elle a changé. */
   state(code: string, token: string, knownVersion?: number): Promise<StateResponse> {
     const params = new URLSearchParams({ code });
     if (knownVersion !== undefined) params.set("known_version", String(knownVersion));
-    return this.request(`/api/state?${params.toString()}`, { method: "GET" }, token);
+    return this.get(`/api/state?${params.toString()}`, token);
   }
 }

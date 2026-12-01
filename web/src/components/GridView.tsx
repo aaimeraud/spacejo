@@ -1,4 +1,3 @@
-// Grille d'un joueur (colonnes de 3 cartes). Pour sa propre grille, chaque carte est un bouton.
 import { useEffect, useRef, useState } from "react";
 import type { Action, ColumnView, PlayerView } from "../api/types";
 import { clearedColumns } from "../game/columns";
@@ -10,7 +9,8 @@ import { Card3D, type CardSize } from "./Card";
 const COLUMN_CLEAR_MS = 1200;
 
 /** Colonne retirée. Si elle vient de l'être (`clearedValue`), ses trois cartes s'illuminent, s'envolent
- * et disparaissent avant de laisser la place vide. */
+ * et disparaissent avant de laisser la place vide. La valeur est figée au montage : l'animation ne se joue
+ * qu'une fois. */
 function RemovedColumn({
   column,
   clearedValue,
@@ -20,7 +20,6 @@ function RemovedColumn({
   clearedValue: number | undefined;
   size: CardSize;
 }) {
-  // Valeur figée au montage : l'animation ne se joue qu'une fois, au moment où la colonne disparaît.
   const [ghost, setGhost] = useState(clearedValue);
   useEffect(() => {
     if (ghost === undefined) return;

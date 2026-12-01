@@ -1,33 +1,10 @@
 import { describe, expect, it } from "vitest";
-import type { GameView, PlayerView } from "../api/types";
-import { OFFICIAL_RULES } from "../rulesInfo";
+import type { GameView } from "../api/types";
+import { baseView, player } from "../test/fixtures";
 import { hiddenCount, seatPlayers } from "./seats";
 
-const player = (id: number): PlayerView => ({ id, name: `P${id}`, total_score: 0, initial_reveals: 0,
-  missed_turns: 0,
-  eliminated: false,
-  abandoned: false,
-  grid: [],
-});
-
-const view = (count: number, me: number): GameView => ({
-  me,
-  host: 0,
-  phase: "Playing",
-  round: 1,
-  rules: OFFICIAL_RULES,
-  players: Array.from({ length: count }, (_, i) => player(i)),
-  current_player: 0,
-  finisher: null,
-  held: null,
-  draw_pile_count: 0,
-  discard_top: null,
-  discard_count: 0,
-  rounds: [],
-  winners: [],
-  next_round_votes: [],
-  next_round_decider: 0,
-});
+const view = (count: number, me: number): GameView =>
+  baseView({ me, players: Array.from({ length: count }, (_, i) => player(i)) });
 
 describe("seatPlayers", () => {
   it("place le joueur en bas, puis les autres dans l'ordre du tour", () => {
@@ -70,13 +47,11 @@ describe("seatPlayers", () => {
     const seats = seatPlayers(view(10, 0));
     expect(seats).toHaveLength(10);
     expect(new Set(seats.map((s) => s.angle)).size).toBe(10);
-    // Secteur 45°–135° (autour du bas, 90°) réservé à ma grille.
     for (const seat of seats.slice(1)) {
       const a = seat.angle < 90 ? seat.angle + 360 : seat.angle;
       expect(a).toBeGreaterThan(135);
       expect(a).toBeLessThan(405);
     }
-    // Toujours dans l'ordre du tour, sens des aiguilles d'une montre.
     const unwrapped = seats.slice(1).map((s) => (s.angle < 90 ? s.angle + 360 : s.angle));
     expect([...unwrapped].sort((a, b) => a - b)).toEqual(unwrapped);
   });

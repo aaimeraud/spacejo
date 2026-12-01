@@ -1,5 +1,3 @@
-// Constantes de l'interface, définies une seule fois.
-
 /** Intervalle du polling de l'état pendant une partie, onglet visible (en millisecondes). */
 export const POLL_INTERVAL_MS = 2000;
 
@@ -112,7 +110,7 @@ export interface PlayerTheme {
 /** Les thèmes des joueurs. Pour en ajouter un : une entrée ici, puis un ou plusieurs pseudos dans
  * `NAMED_PLAYER_THEMES`. `satisfies` vérifie chaque entrée sans perdre la liste exacte des noms (`PlayerThemeId`). */
 export const PLAYER_THEMES = {
-  // Palette « Hello Kitty » inspirée du rose et du blanc, sans logo ni personnage officiel (droits réservés).
+  /** Palette « Hello Kitty » inspirée du rose et du blanc, sans logo ni personnage officiel (droits réservés). */
   kitty: {
     cards: {
       back: "#e0245e",
@@ -155,8 +153,7 @@ export const PLAYER_THEMES = {
       "--backdrop": "rgba(120, 20, 60, 0.45)",
     },
   },
-  // Palette « Dear Daniel » : je n'ai pas de référence visuelle pour ce thème. Ces couleurs bleu nuit sont un
-  // placeholder à ajuster.
+  /** Palette « Dear Daniel » : couleurs bleu nuit provisoires, à ajuster (pas encore de référence visuelle). */
   daniel: {
     cards: {
       back: "#1b3566",
@@ -244,9 +241,15 @@ export const KNOWN_SESSIONS_KEY = "spacejo.sessions";
 /** Nombre maximal de parties mémorisées pour la reprise. */
 export const MAX_KNOWN_SESSIONS = 5;
 
+/** Nombre minimal de joueurs pour lancer une partie (même valeur que `MIN_PLAYERS` de crates/spacejo-core ; le
+ * serveur reste seul juge). */
+export const MIN_PLAYERS = 2;
 
 /** Nombre maximal de joueurs (même valeur que `MAX_PLAYERS` du core ; le serveur reste seul juge). */
 export const MAX_PLAYERS = 10;
+
+/** Cartes que chaque joueur retourne à la mise en place (même valeur que `INITIAL_REVEALS` de crates/spacejo-core). */
+export const INITIAL_REVEALS = 2;
 
 /** Clé de `localStorage` du thème choisi (« light » ou « dark ») ; absente, on suit le réglage du système. */
 export const THEME_KEY = "spacejo.theme";

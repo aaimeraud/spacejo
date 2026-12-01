@@ -1,13 +1,12 @@
-// Thèmes des joueurs (docs/ARCHITECTURE.md) : certains pseudos donnent à leur joueur un thème (`PLAYER_THEMES`).
-// Deux niveaux, tous deux purement décoratifs, calculés par l'interface à partir du nom :
-// - les cartes et le cadre de la grille du joueur prennent ses couleurs, vus par tous les joueurs ;
-// - l'écran entier prend la palette du thème, mais seulement pour ce joueur-là, sur son propre écran.
-// Rien ne change au jeu ni à ce que voit le serveur. Les composants ne connaissent aucun thème en particulier :
-// ils posent des variables CSS que styles.css utilise.
 import type { CSSProperties } from "react";
 import { NAMED_PLAYER_THEMES, PLAYER_THEMES, type PlayerTheme } from "../config";
 
-/** Thème d'un joueur d'après son nom (sans tenir compte des majuscules ni des espaces autour), ou `null`. */
+/**
+ * Thème d'un joueur d'après son nom (sans tenir compte des majuscules ni des espaces autour), ou `null`.
+ * Deux niveaux, purement décoratifs : les cartes et le cadre de la grille du joueur prennent ses couleurs, vus par
+ * tous ; l'écran entier prend la palette du thème, seulement sur l'écran de ce joueur. Rien ne change au jeu ni à ce
+ * que voit le serveur. Les composants ne connaissent aucun thème : ils posent des variables CSS lues par styles.css.
+ */
 export function playerThemeFor(name: string): PlayerTheme | null {
   const id = NAMED_PLAYER_THEMES[name.trim().toLocaleLowerCase("fr")];
   return id === undefined ? null : PLAYER_THEMES[id];

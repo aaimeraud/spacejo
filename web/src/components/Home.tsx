@@ -1,11 +1,7 @@
-// Accueil, en parcours pas à pas : créer une partie (nom, privée ou publique, type de partie, réglages si
-// « Personnalisée », récapitulatif), rejoindre une partie (code, nom), choisir une partie publique, ou reprendre
-// une partie mémorisée. On peut toujours revenir à l'étape précédente. Un lien d'invitation (`initialCode`)
-// ouvre directement l'étape du nom, code rempli.
 import { GraduationCap, Globe, History, Lock, LogIn, Plus } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import type { PublicGame, Rules } from "../api/types";
-import { GAME_CODE_LENGTH, MAX_NAME_CHARS } from "../config";
+import { GAME_CODE_LENGTH, MAX_NAME_CHARS, MAX_PLAYERS, MIN_PLAYERS } from "../config";
 import { OFFICIAL_RULES } from "../rulesInfo";
 import type { KnownSession } from "../session";
 import { randomHomeCards } from "../game/homeCards";
@@ -35,17 +31,20 @@ type Mode = "menu" | "create" | "join" | "public" | "tutorial" | "legal" | "priv
 /** Étapes de la création avant les réglages : le nom, puis la visibilité. */
 type CreateStep = "name" | "visibility" | "rules";
 
+/** Accueil, en parcours pas à pas : créer une partie (nom, visibilité, privée par défaut, puis réglages), rejoindre
+ * une partie (étape 0 : code, étape 1 : nom), choisir une partie publique, ou reprendre une partie mémorisée. On peut
+ * toujours revenir en arrière. Un lien d'invitation (`initialCode`) ouvre directement l'étape du nom, code rempli.
+ * - Le tutoriel est proposé plus discrètement que les trois choix principaux, sous forme de lien.
+ * - L'éventail décoratif est tiré une seule fois, pour que les cartes ne changent pas pendant la saisie.
+ * - Le tout est un formulaire : la touche Entrée valide l'étape (« Suivant » est de type submit). */
 export function Home({ busy, resumable, initialCode, loadPublicGames, onCreate, onJoin, onResume }: Props) {
   const [mode, setMode] = useState<Mode>(initialCode === null ? "menu" : "join");
   const [name, setName] = useState("");
   const [code, setCode] = useState(initialCode ?? "");
-  // Création : nom, visibilité, puis étapes de réglage (`flow`). Privée par défaut.
   const [createStep, setCreateStep] = useState<CreateStep>("name");
   const [isPublic, setIsPublic] = useState(false);
-  // Jonction : 0 = code, 1 = nom.
   const [joinStep, setJoinStep] = useState(initialCode === null ? 0 : 1);
   const flow = useRulesFlow(OFFICIAL_RULES);
-  // Tirées une fois à l'ouverture de l'accueil (pas à chaque rendu : les cartes ne clignotent pas pendant la saisie).
   const [homeCards] = useState(() => randomHomeCards());
 
   const nameValid = name.trim().length > 0;
@@ -83,9 +82,8 @@ export function Home({ busy, resumable, initialCode, loadPublicGames, onCreate, 
           <div className="home-brand">
             <div>
               <h2>Bienvenue sur SpaceJo</h2>
-              <p>Un jeu de cartes au tour par tour, de 2 à 10 joueurs.</p>
+              <p>Un jeu de cartes au tour par tour, de {MIN_PLAYERS} à {MAX_PLAYERS} joueurs.</p>
             </div>
-            {/* Un éventail de cartes du jeu, tirées au hasard à chaque visite, de la meilleure à la pire : décoratif. */}
             <div className="home-cards" aria-hidden="true">
               {homeCards.map((value) => (
                 <ValueCard key={value} value={value} size="md" />
@@ -109,7 +107,6 @@ export function Home({ busy, resumable, initialCode, loadPublicGames, onCreate, 
               <span className="tile-description">Rejoindre une partie ouverte à tous.</span>
             </button>
           </div>
-          {/* Tutoriel : proposé plus discrètement que les trois choix principaux, sous forme de lien. */}
           <button type="button" className="link-button tuto-link" onClick={() => reset("tutorial")}>
             <GraduationCap aria-hidden="true" /> Nouveau ? Apprendre à jouer en 2 minutes
           </button>
@@ -183,7 +180,7 @@ export function Home({ busy, resumable, initialCode, loadPublicGames, onCreate, 
           index={0}
           total={total}
           title="Quel est le code de la partie ?"
-          subtitle="6 caractères, donnés par l'hôte."
+          subtitle={`${GAME_CODE_LENGTH} caractères, donnés par l'hôte.`}
           onBack={() => reset("menu")}
           onNext={() => setJoinStep(1)}
           nextDisabled={!codeValid}
@@ -219,7 +216,6 @@ export function Home({ busy, resumable, initialCode, loadPublicGames, onCreate, 
       );
     }
 
-    // Création
     const total = 2 + flow.steps.length;
     if (createStep === "name") {
       return (
@@ -311,7 +307,6 @@ export function Home({ busy, resumable, initialCode, loadPublicGames, onCreate, 
     );
   };
 
-  // Un formulaire : la touche Entrée valide l'étape (le bouton « Suivant » est de type submit).
   const submit = (event: FormEvent) => event.preventDefault();
   return (
     <FitStage landscape={[960, 680]} portrait={[440, 900]}>

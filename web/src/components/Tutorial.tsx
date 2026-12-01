@@ -1,7 +1,3 @@
-// Tutoriel pour les nouveaux joueurs : une manche fixe contre Aatish (ami automatisé), étape par étape.
-// - « info » : texte et dessins ; - « play » : vous cliquez sur la case entourée ; - « bot » : Aatish joue.
-// L'affichage ne garde rien en mémoire : l'état du plateau est recalculé en rejouant le scénario, donc
-// revenir en arrière reste juste. Même cadre que les autres parcours de l'accueil (`WizardFrame`).
 import { useEffect, useState, type ReactNode } from "react";
 import { TUTORIAL_BOT_PAUSE_MS, TUTORIAL_SUCCESS_PAUSE_MS } from "../config";
 import {
@@ -178,17 +174,18 @@ function Paragraphs({ paragraphs }: { paragraphs: string[] }) {
   );
 }
 
+/** Tutoriel pour les nouveaux joueurs : une manche fixe contre Aatish (ami automatisé), étape par étape.
+ * - L'état du plateau n'est pas gardé : il est recalculé en rejouant le scénario jusqu'à l'étape (avant le geste
+ *   attendu, ou après lui une fois fait), donc revenir en arrière reste juste.
+ * - Après un coup de Aatish ou un geste réussi, on passe seul à l'étape suivante après une courte pause pour lire ;
+ *   « Suivant » reste là pour aller plus vite. Le minuteur est annulé dès que l'étape change : il ne saute jamais
+ *   une étape. */
 export function Tutorial({ onClose, onPlay }: Props) {
   const [index, setIndex] = useState(0);
-  // Étape « play » : le bon geste a-t-il été fait ?
   const [done, setDone] = useState(false);
-  // Message après un clic qui n'est pas le geste attendu.
   const [hint, setHint] = useState<string | null>(null);
   const step: TutorialStep | undefined = TUTORIAL_STEPS[index];
 
-  // Pas besoin de cliquer « Suivant » après un coup de Aatish ou un geste réussi : on passe seul à l'étape
-  // suivante après une courte pause pour lire. « Suivant » reste là pour aller plus vite. Le minuteur est
-  // annulé dès que l'étape change (clic sur « Suivant » ou « Retour »), donc il ne saute jamais une étape.
   const pauseMs =
     step?.kind === "bot"
       ? TUTORIAL_BOT_PAUSE_MS
@@ -205,7 +202,6 @@ export function Tutorial({ onClose, onPlay }: Props) {
     return () => window.clearTimeout(timer);
   }, [index, done, pauseMs]);
 
-  // `index` reste toujours dans la liste ; ce test rassure seulement TypeScript (accès par indice).
   if (step === undefined) return null;
   const last = index === TUTORIAL_STEPS.length - 1;
 
@@ -215,7 +211,6 @@ export function Tutorial({ onClose, onPlay }: Props) {
     setHint(null);
   };
 
-  // État du plateau : avant le geste attendu, après le geste (une fois fait), ou après le coup de Aatish.
   const before = stateBeforeStep(TUTORIAL_STEPS, index);
   const shown: TutorialState = step.kind === "play" && !done ? before : applyStep(before, step);
 
@@ -249,7 +244,6 @@ export function Tutorial({ onClose, onPlay }: Props) {
       {step.kind === "play" && (
         <div className="tuto-step">
           <p className="tuto-prompt">{done ? step.success : step.prompt}</p>
-          {/* Lu par les lecteurs d'écran dès qu'un message apparaît. */}
           <p className="tuto-hint" role="status">
             {!done ? hint : null}
           </p>

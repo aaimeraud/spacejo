@@ -1,6 +1,3 @@
-// Étapes du parcours de réglages, partagées par la création de partie (accueil) et la modification des
-// règles par l'hôte (salon) : type de partie, puis un réglage par écran si « Personnalisée », puis un
-// récapitulatif. Les préréglages ne sont que des raccourcis : on envoie toujours les 7 réglages.
 import { ArrowLeft, ArrowRight, Check, Pencil } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import type { Rules } from "../../api/types";
@@ -21,11 +18,10 @@ import {
 } from "../../rulesInfo";
 import { PRESET_ICONS, RULE_ICONS } from "../icons";
 
+/** Étiquette « officiel » ou « variante » d'une valeur de réglage. */
 export function StatusTag({ status }: { status: Status }) {
   return <span className={`tag tag-${status}`}>{status}</span>;
 }
-
-// ----- Cadre commun d'une étape -----
 
 interface FrameProps {
   /** Position (0 = première étape) et nombre total d'étapes, pour la barre de progression. */
@@ -42,6 +38,7 @@ interface FrameProps {
   children: ReactNode;
 }
 
+/** Cadre commun d'une étape de parcours (accueil, salon, tutoriel) : titre, progression, Retour et Suivant. */
 export function WizardFrame({
   index,
   total,
@@ -85,8 +82,7 @@ export function WizardFrame({
   );
 }
 
-// ----- Liste des étapes de réglage -----
-
+/** Étape du parcours de réglages, partagé par la création de partie et la modification des règles au salon. */
 export type RuleStepKey = "preset" | ChoiceKey | "end_score" | "recap";
 
 /** Étapes du parcours : avec « Personnalisée », un écran par réglage. */
@@ -95,6 +91,7 @@ export function ruleStepKeys(custom: boolean): RuleStepKey[] {
   return ["preset", ...(custom ? settings : []), "recap"];
 }
 
+/** Titre d'une étape du parcours de réglages. */
 export function ruleStepTitle(key: RuleStepKey): string {
   if (key === "preset") return "Quel type de partie ?";
   if (key === "recap") return "Récapitulatif des règles";
@@ -103,8 +100,8 @@ export function ruleStepTitle(key: RuleStepKey): string {
   return info?.title ?? "";
 }
 
-// ----- Étape « type de partie » -----
-
+/** Étape « type de partie » : un préréglage, ou « Personnalisée ». Les préréglages ne sont que des raccourcis : on
+ * envoie toujours tous les réglages. */
 export function PresetStep({
   rules,
   custom,
@@ -152,8 +149,7 @@ export function PresetStep({
   );
 }
 
-// ----- Étape « un réglage » -----
-
+/** Étape d'un réglage à choix. */
 export function ChoiceStep<K extends ChoiceKey>({
   info,
   rules,
@@ -191,8 +187,7 @@ export function ChoiceStep<K extends ChoiceKey>({
   );
 }
 
-// ----- Étape « score de fin » -----
-
+/** Étape du score de fin de partie. */
 export function EndScoreStep({ rules, onChange }: { rules: Rules; onChange: (rules: Rules) => void }) {
   const [draft, setDraft] = useState(rules.end_score);
   useEffect(() => setDraft(rules.end_score), [rules.end_score]);
@@ -238,8 +233,7 @@ export function EndScoreStep({ rules, onChange }: { rules: Rules; onChange: (rul
   );
 }
 
-// ----- Récapitulatif (et résumé en lecture seule du salon) -----
-
+/** Récapitulatif des réglages, aussi affiché en lecture seule au salon. */
 export function RulesRecap({
   rules,
   onEdit,
@@ -304,8 +298,7 @@ function Flag() {
   return <Icon className="recap-icon" aria-hidden="true" />;
 }
 
-// ----- Corps d'une étape de réglage, selon sa clé -----
-
+/** Corps d'une étape de réglage, selon sa clé. */
 export function RuleStepBody({
   stepKey,
   rules,
@@ -329,8 +322,6 @@ export function RuleStepBody({
   const info = CHOICES.find((c) => c.key === stepKey);
   return info === undefined ? null : <ChoiceStep info={info as ChoiceInfo<ChoiceKey>} rules={rules} onChange={onRules} />;
 }
-
-// ----- État du parcours de réglages -----
 
 /** État partagé par les deux parcours : réglages en cours, mode « Personnalisée », étape courante. */
 export function useRulesFlow(initial: Rules) {

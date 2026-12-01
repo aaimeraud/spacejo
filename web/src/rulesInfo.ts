@@ -1,6 +1,3 @@
-// Textes d'explication des réglages (docs/RULES.md, « Règles maison »).
-// L'interface affiche les réglages REÇUS du serveur ; ce fichier ne fournit que les phrases
-// en français et les étiquettes « officiel » / « variante » (voir ASSUMPTIONS.md, n° 13).
 import { END_SCORE_MAX, END_SCORE_MIN } from "./config";
 import type { Rules } from "./api/types";
 
@@ -17,6 +14,8 @@ export const OFFICIAL_RULES: Rules = {
   deck: "Full",
 };
 
+/** Étiquette d'une valeur de réglage (docs/RULES.md, « Règles maison » ; ASSUMPTIONS.md, n° 13). Ce module ne
+ * fournit que des textes : l'interface affiche les réglages reçus du serveur. */
 export type Status = "officiel" | "variante";
 
 export interface OptionInfo<V extends string> {
@@ -295,12 +294,4 @@ export function matchPreset(rules: Rules): Preset | null {
 export function differencesFromOfficial(rules: Rules): number {
   return (Object.keys(OFFICIAL_RULES) as (keyof Rules)[]).filter((key) => rules[key] !== OFFICIAL_RULES[key])
     .length;
-}
-
-/** Résumé en une phrase, pour le salon. */
-export function rulesSummary(rules: Rules): string {
-  const preset = matchPreset(rules);
-  if (preset !== null) return preset.title;
-  const n = differencesFromOfficial(rules);
-  return `Règles officielles, sauf ${n} réglage${n > 1 ? "s" : ""}`;
 }

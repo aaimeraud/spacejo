@@ -7,18 +7,10 @@ import {
   loadSession,
   rememberSession,
   saveSession,
+  toSession,
   type KeyValueStorage,
 } from "./session";
-
-function memoryStorage(): KeyValueStorage & { data: Map<string, string> } {
-  const data = new Map<string, string>();
-  return {
-    data,
-    getItem: (key) => data.get(key) ?? null,
-    setItem: (key, value) => void data.set(key, value),
-    removeItem: (key) => void data.delete(key),
-  };
-}
+import { memoryStorage } from "./test/fixtures";
 
 describe("session", () => {
   it("sauvegarde, relit et efface la session", () => {
@@ -75,5 +67,9 @@ describe("parties mémorisées", () => {
     expect(knownSessions(storage)).toHaveLength(5);
     expect(knownSessions(storage)[0]?.code).toBe("CODE07");
   });
-});
 
+  it("ne garde d'une partie mémorisée que la session", () => {
+    const known = { code: "K7MPQX", token: "t", playerId: 1, name: "Alice", savedAt: 5 };
+    expect(toSession(known)).toEqual({ code: "K7MPQX", token: "t", playerId: 1 });
+  });
+});

@@ -68,8 +68,6 @@ describe("moteur du tutoriel", () => {
   });
 
   it("retire une colonne de trois cartes identiques visibles, qui vont sur la défausse", () => {
-    // État construit à la main pour tester seulement la règle : la colonne 2 a deux 9 visibles, on en place un
-    // troisième à la place de la carte cachée.
     const state: TutorialState = {
       ...initialState(),
       grids: {
@@ -98,7 +96,6 @@ describe("moteur du tutoriel", () => {
       held: { value: 9, from: "pile" },
     };
     const after = play(state, "me", { type: "swap", column: 1, row: 2 });
-    // Le 9 posé n'est pas accompagné de deux autres 9 visibles : la colonne reste en jeu.
     expect(after.grids.me[1]).toHaveLength(3);
   });
 });

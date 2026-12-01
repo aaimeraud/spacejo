@@ -1,8 +1,6 @@
-// Place des joueurs autour de la table. Indépendant du rendu (CSS 3D aujourd'hui, peut-être
-// Three Fiber demain : voir docs/decisions/2026-11-03-vue-table-css-3d.md).
 import type { ColumnView, GameView, PlayerView } from "../api/types";
 
-/** Un joueur et sa place autour de la table. */
+/** Un joueur et sa place autour de la table, indépendante du rendu (docs/decisions/2026-11-03-vue-table-css-3d.md). */
 export interface Seat {
   player: PlayerView;
   /** 0 = moi (en bas), puis les autres dans l'ordre du tour. */

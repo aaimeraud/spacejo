@@ -12,11 +12,10 @@ describe("lien d'invitation", () => {
     expect(codeFromSearch("?code=%20K7MPQX%20")).toBe("K7MPQX");
   });
 
-  it("ignore un code absent ou mal formé", () => {
+  it("ignore un code absent, mal formé ou hors de l'alphabet (ni 0, O, 1 ni I)", () => {
     expect(codeFromSearch("")).toBeNull();
     expect(codeFromSearch("?autre=1")).toBeNull();
     expect(codeFromSearch("?code=K7MP")).toBeNull();
-    // 0, O, 1 et I ne font pas partie de l'alphabet des codes.
     expect(codeFromSearch("?code=K7MPQ0")).toBeNull();
     expect(codeFromSearch("?code=K7MPQI")).toBeNull();
   });

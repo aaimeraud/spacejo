@@ -1,14 +1,30 @@
-// Messages du chat côté navigateur : fusion des messages reçus (sans doublon, dans l'ordre) et nombre de messages
-// non lus. Le serveur reste la référence : il numérote les messages.
 import type { ChatMessage, ReactionName } from "../api/types";
 import { CHAT_REACTIONS, DOUBLE_TAP_MS, MAX_CHAT_KEPT } from "../config";
 
-/** Ajoute `incoming` à `existing` : sans doublon (même numéro), du plus ancien au plus récent, en ne gardant que
- * les `MAX_CHAT_KEPT` derniers. Un même message peut arriver deux fois (réponse à l'envoi, puis relecture). */
+/** Ajoute `incoming` à `existing` : sans doublon (même numéro, donné par le serveur), du plus ancien au plus récent,
+ * en ne gardant que les `MAX_CHAT_KEPT` derniers. Un même message peut arriver deux fois (réponse à l'envoi, puis relecture). */
 export function mergeMessages(existing: ChatMessage[], incoming: ChatMessage[]): ChatMessage[] {
   const byId = new Map<number, ChatMessage>();
   for (const message of [...existing, ...incoming]) byId.set(message.id, message);
   return [...byId.values()].sort((a, b) => a.id - b.id).slice(-MAX_CHAT_KEPT);
+}
+
+/** Les deux listes contiennent-elles les mêmes messages, avec le même texte et les mêmes réactions ? Évite un nouveau
+ * rendu quand une relecture n'apporte rien. */
+export function sameMessages(a: ChatMessage[], b: ChatMessage[]): boolean {
+  return a.length === b.length && a.every((message, index) => sameMessage(message, b[index]));
+}
+
+function sameMessage(a: ChatMessage, b: ChatMessage | undefined): boolean {
+  return (
+    b !== undefined &&
+    a.id === b.id &&
+    a.player === b.player &&
+    a.name === b.name &&
+    a.text === b.text &&
+    a.reactions.length === b.reactions.length &&
+    a.reactions.every((r, i) => r.player === b.reactions[i]?.player && r.reaction === b.reactions[i]?.reaction)
+  );
 }
 
 /** Numéro du dernier message connu (0 s'il n'y en a pas), pour ne relire que les suivants. */
@@ -19,11 +35,6 @@ export function lastMessageId(messages: ChatMessage[]): number {
 /** Messages des autres joueurs arrivés après le dernier message vu (`seenId`). Les siens ne comptent pas. */
 export function unreadCount(messages: ChatMessage[], seenId: number, me: number): number {
   return messages.filter((message) => message.id > seenId && message.player !== me).length;
-}
-
-/** Initiale d'un nom pour son avatar : le premier caractère, en majuscule (`Array.from` garde un emoji entier). */
-export function initial(name: string): string {
-  return (Array.from(name.trim())[0] ?? "?").toLocaleUpperCase("fr");
 }
 
 /** Une réaction d'un message, regroupée : combien de joueurs l'ont mise, lesquels, et si j'en fais partie. */

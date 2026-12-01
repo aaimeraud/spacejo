@@ -1,17 +1,17 @@
-// Liste des parties publiques au salon, sur l'accueil. Elle se rafraîchit seule tant qu'elle est affichée ;
-// choisir une partie mène à l'étape du nom, code déjà rempli.
 import { RefreshCw, Users } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import type { PublicGame } from "../api/types";
 import { PUBLIC_GAMES_REFRESH_MS } from "../config";
+import { initial } from "../game/players";
 
 interface Props {
   load: () => Promise<PublicGame[]>;
   onPick: (code: string) => void;
 }
 
+/** Liste des parties publiques au salon, sur l'accueil. Elle se rafraîchit seule tant qu'elle est affichée ; choisir
+ * une partie mène à l'étape du nom, code déjà rempli. */
 export function PublicGames({ load, onPick }: Props) {
-  // `null` : première lecture en cours.
   const [games, setGames] = useState<PublicGame[] | null>(null);
   const [failed, setFailed] = useState(false);
 
@@ -52,7 +52,7 @@ export function PublicGames({ load, onPick }: Props) {
             <li key={game.code}>
               <button type="button" className="public-game" onClick={() => onPick(game.code)}>
                 <span className="badge-avatar" aria-hidden="true">
-                  {game.host.slice(0, 1).toUpperCase()}
+                  {initial(game.host)}
                 </span>
                 <span className="public-game-host">Partie de {game.host}</span>
                 <span className="public-game-count">
