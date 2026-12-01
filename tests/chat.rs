@@ -1,33 +1,13 @@
 //! Chat pendant les parties : `POST /api/chat` et `GET /api/messages` (docs/CONTRACT.md), stockage en mémoire.
 mod common;
 
-use common::{Client, call, create, join, start, version};
+use common::{Client, call, create, get, say, store, two_players, version};
 use serde_json::{Value, json};
 use spacejo_api::handlers::{MAX_CHAT_CHARS, MAX_CHAT_HISTORY};
-use spacejo_api::{ApiRequest, ApiResponse, Endpoint, MemoryStore, Store, handle};
-
-fn memory() -> Store {
-    Store::Memory(MemoryStore::new())
-}
-
-async fn say(store: &Store, client: &Client, text: &str) -> ApiResponse {
-    call(
-        store,
-        Endpoint::Chat,
-        json!({ "code": client.code, "text": text }),
-        Some(&client.token),
-    )
-    .await
-}
+use spacejo_api::{ApiResponse, Endpoint, Store};
 
 async fn read_query(store: &Store, query: &str, token: Option<&str>) -> ApiResponse {
-    let request = ApiRequest {
-        method: "GET".to_string(),
-        query: query.to_string(),
-        token: token.map(str::to_string),
-        body: Vec::new(),
-    };
-    handle(store, Endpoint::Messages, request).await
+    get(store, Endpoint::Messages, query, token).await
 }
 
 /// Messages lus par `client`, plus récents que `after` (tous si `None`).
@@ -41,17 +21,10 @@ async fn messages(store: &Store, client: &Client, after: Option<i64>) -> Vec<Val
     response.body["messages"].as_array().unwrap().clone()
 }
 
-/// Partie lancée à deux : Alice (hôte) et Bob.
-async fn two_players(store: &Store) -> (Client, Client) {
-    let (alice, _) = create(store, "Alice", None).await;
-    let (bob, _) = join(store, &alice.code, "Bob").await;
-    assert_eq!(start(store, &alice).await.status, 200);
-    (alice, bob)
-}
-
+/// Les espaces autour d'un message sont retirés ; `after` ne renvoie que les messages suivants.
 #[tokio::test]
 async fn a_message_is_read_by_every_player_in_order() {
-    let store = memory();
+    let store = store();
     let (alice, bob) = two_players(&store).await;
 
     let response = say(&store, &alice, "  Bonne chance !  ").await;
@@ -59,7 +32,6 @@ async fn a_message_is_read_by_every_player_in_order() {
     let first = response.body["message"].clone();
     assert_eq!(first["player"], 0);
     assert_eq!(first["name"], "Alice");
-    // Les espaces autour sont retirés.
     assert_eq!(first["text"], "Bonne chance !");
     assert!(first["id"].as_i64().unwrap() > 0);
 
@@ -72,7 +44,6 @@ async fn a_message_is_read_by_every_player_in_order() {
     assert_eq!(texts, vec!["Bonne chance !", "Merci, toi aussi"]);
     assert_eq!(seen_by_bob[1]["name"], "Bob");
 
-    // `after` ne renvoie que les messages suivants.
     let newer = messages(&store, &alice, first["id"].as_i64()).await;
     assert_eq!(newer.len(), 1);
     assert_eq!(newer[0]["text"], "Merci, toi aussi");
@@ -80,16 +51,17 @@ async fn a_message_is_read_by_every_player_in_order() {
 
 #[tokio::test]
 async fn sending_a_message_does_not_change_the_game_version() {
-    let store = memory();
+    let store = store();
     let (alice, _) = two_players(&store).await;
     let before = version(&store, &alice).await;
     assert_eq!(say(&store, &alice, "Salut").await.status, 200);
     assert_eq!(version(&store, &alice).await, before);
 }
 
+/// L'historique donne les plus récents, du plus ancien au plus récent.
 #[tokio::test]
 async fn only_the_most_recent_messages_are_kept_in_the_history() {
-    let store = memory();
+    let store = store();
     let (alice, _) = two_players(&store).await;
     for i in 0..MAX_CHAT_HISTORY + 5 {
         assert_eq!(
@@ -99,7 +71,6 @@ async fn only_the_most_recent_messages_are_kept_in_the_history() {
     }
     let all = messages(&store, &alice, None).await;
     assert_eq!(all.len(), MAX_CHAT_HISTORY);
-    // Les plus récents, du plus ancien au plus récent.
     assert_eq!(all[0]["text"], "message 5");
     assert_eq!(
         all[MAX_CHAT_HISTORY - 1]["text"],
@@ -107,9 +78,10 @@ async fn only_the_most_recent_messages_are_kept_in_the_history() {
     );
 }
 
+/// Un message de exactement `MAX_CHAT_CHARS` caractères (pas octets) est accepté.
 #[tokio::test]
 async fn invalid_messages_are_refused() {
-    let store = memory();
+    let store = store();
     let (alice, _) = two_players(&store).await;
     let too_long = "a".repeat(MAX_CHAT_CHARS + 1);
     for text in ["", "   ", too_long.as_str(), "ligne\nsuivante", "son\u{7}"] {
@@ -117,19 +89,18 @@ async fn invalid_messages_are_refused() {
         assert_eq!(response.status, 400, "{text:?} : {:?}", response.body);
         assert_eq!(response.body["error"]["code"], "invalid_message");
     }
-    // Exactement la longueur maximale (en caractères, pas en octets) : accepté.
     let longest = "é".repeat(MAX_CHAT_CHARS);
     assert_eq!(say(&store, &alice, &longest).await.status, 200);
     assert_eq!(messages(&store, &alice, None).await.len(), 1);
 }
 
+/// Sans jeton, ou avec le jeton d'une autre partie : refusé, à l'envoi comme à la lecture.
 #[tokio::test]
 async fn the_chat_is_reserved_to_the_players_of_the_game() {
-    let store = memory();
+    let store = store();
     let (alice, _) = two_players(&store).await;
     let (stranger, _) = create(&store, "Zoé", None).await;
 
-    // Sans jeton, ou avec le jeton d'une autre partie.
     let response = call(
         &store,
         Endpoint::Chat,
@@ -155,9 +126,10 @@ async fn the_chat_is_reserved_to_the_players_of_the_game() {
     assert_eq!(response.status, 401);
 }
 
+/// Paramètres de lecture invalides, inconnus ou manquants, et champ inconnu à l'envoi.
 #[tokio::test]
 async fn malformed_reads_are_refused() {
-    let store = memory();
+    let store = store();
     let (alice, _) = two_players(&store).await;
     for query in [
         format!("code={}&after=abc", alice.code),
@@ -167,7 +139,6 @@ async fn malformed_reads_are_refused() {
         let response = read_query(&store, &query, Some(&alice.token)).await;
         assert_eq!(response.status, 400, "{query} : {:?}", response.body);
     }
-    // Un champ inconnu à l'envoi.
     let response = call(
         &store,
         Endpoint::Chat,

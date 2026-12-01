@@ -42,7 +42,7 @@ pub struct Events {
 struct Channel {
     /// Émetteur `broadcast` : chaque abonné reçoit sa copie de chaque avis.
     sender: broadcast::Sender<Notice>,
-    /// Dernière version publiée : on ne republie pas la même (chaque polling renvoie la version courante).
+    /// Dernière version publiée : on ne republie ni la même ni une plus ancienne.
     last: i32,
 }
 
@@ -64,46 +64,26 @@ impl Events {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Annonce la version `version` de la partie `code`, si elle est plus récente que la dernière annoncée.
-    pub fn publish(&self, code: &str, version: i32) {
+    /// Annonce `notice` aux abonnés de la partie `code`. Une version n'est annoncée que si elle est plus récente
+    /// que la dernière annoncée (chaque polling renvoie la version courante) ; un message ou une réaction est
+    /// toujours nouveau. Si personne n'écoute, l'envoi échoue, sans importance.
+    pub fn notify(&self, code: &str, notice: Notice) {
         let mut channels = self.lock();
-        let channel = channels
-            .entry(code.to_string())
-            .or_insert_with(Channel::new);
-        if version > channel.last {
+        let channel = channel(&mut channels, code);
+        if let Notice::Version(version) = notice {
+            if version <= channel.last {
+                return;
+            }
             channel.last = version;
-            // Personne à l'écoute : l'envoi échoue, sans importance.
-            let _ = channel.sender.send(Notice::Version(version));
         }
-    }
-
-    /// Annonce le message `id` du chat de la partie `code`. Chaque message est nouveau : toujours publié.
-    pub fn publish_chat(&self, code: &str, id: i64) {
-        let mut channels = self.lock();
-        let channel = channels
-            .entry(code.to_string())
-            .or_insert_with(Channel::new);
-        let _ = channel.sender.send(Notice::Chat(id));
-    }
-
-    /// Annonce que les réactions du message `id` de la partie `code` ont changé. Toujours publié.
-    pub fn publish_reaction(&self, code: &str, id: i64) {
-        let mut channels = self.lock();
-        let channel = channels
-            .entry(code.to_string())
-            .or_insert_with(Channel::new);
-        let _ = channel.sender.send(Notice::Reaction(id));
+        let _ = channel.sender.send(notice);
     }
 
     /// S'abonne aux avis de la partie `code`. Au passage, oublie les parties que plus personne n'écoute.
     pub fn subscribe(&self, code: &str) -> broadcast::Receiver<Notice> {
         let mut channels = self.lock();
         channels.retain(|other, channel| other == code || channel.sender.receiver_count() > 0);
-        channels
-            .entry(code.to_string())
-            .or_insert_with(Channel::new)
-            .sender
-            .subscribe()
+        channel(&mut channels, code).sender.subscribe()
     }
 
     /// Ferme tous les flux (arrêt du serveur) : les connexions ouvertes se terminent, sans quoi l'arrêt
@@ -113,19 +93,28 @@ impl Events {
     }
 }
 
+/// Canal de la partie `code`, créé s'il n'existe pas encore.
+fn channel<'a>(channels: &'a mut HashMap<String, Channel>, code: &str) -> &'a mut Channel {
+    channels
+        .entry(code.to_string())
+        .or_insert_with(Channel::new)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[tokio::test]
+    /// Une version déjà annoncée (un polling) ou plus ancienne n'est pas republiée ; une autre partie a son
+    /// propre canal.
     async fn subscribers_get_each_newer_version_once() {
         let events = Events::default();
         let mut receiver = events.subscribe("K7MPQX");
-        events.publish("K7MPQX", 2);
-        events.publish("K7MPQX", 2); // même version (un polling) : rien de nouveau
-        events.publish("K7MPQX", 1); // plus ancienne : ignorée
-        events.publish("K7MPQX", 3);
-        events.publish("ABCDEF", 9); // autre partie
+        events.notify("K7MPQX", Notice::Version(2));
+        events.notify("K7MPQX", Notice::Version(2));
+        events.notify("K7MPQX", Notice::Version(1));
+        events.notify("K7MPQX", Notice::Version(3));
+        events.notify("ABCDEF", Notice::Version(9));
         assert_eq!(receiver.recv().await.ok(), Some(Notice::Version(2)));
         assert_eq!(receiver.recv().await.ok(), Some(Notice::Version(3)));
         assert!(receiver.try_recv().is_err());
@@ -135,11 +124,11 @@ mod tests {
     async fn chat_messages_are_announced_with_their_number() {
         let events = Events::default();
         let mut receiver = events.subscribe("K7MPQX");
-        events.publish_chat("K7MPQX", 12);
-        events.publish("K7MPQX", 4);
-        events.publish_chat("K7MPQX", 13);
-        events.publish_chat("ABCDEF", 99); // autre partie
-        events.publish_reaction("K7MPQX", 12);
+        events.notify("K7MPQX", Notice::Chat(12));
+        events.notify("K7MPQX", Notice::Version(4));
+        events.notify("K7MPQX", Notice::Chat(13));
+        events.notify("ABCDEF", Notice::Chat(99));
+        events.notify("K7MPQX", Notice::Reaction(12));
         assert_eq!(receiver.recv().await.ok(), Some(Notice::Chat(12)));
         assert_eq!(receiver.recv().await.ok(), Some(Notice::Version(4)));
         assert_eq!(receiver.recv().await.ok(), Some(Notice::Chat(13)));
@@ -162,7 +151,7 @@ mod tests {
     fn games_nobody_listens_to_are_forgotten() {
         let events = Events::default();
         drop(events.subscribe("K7MPQX"));
-        events.publish("ABCDEF", 1);
+        events.notify("ABCDEF", Notice::Version(1));
         let _kept = events.subscribe("ZZZZZZ");
         let channels = events.lock();
         assert!(!channels.contains_key("K7MPQX"));

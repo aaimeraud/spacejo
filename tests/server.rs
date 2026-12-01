@@ -1,22 +1,19 @@
 //! Le serveur HTTP (axum) : routes de l'API, contrôle de santé, fichiers de l'interface.
 //! Les requêtes sont envoyées directement au routeur (`oneshot`), sans ouvrir de port.
+mod common;
 
 use std::path::PathBuf;
 
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
 use axum::response::Response;
+use common::store;
 use futures_util::StreamExt;
 use serde_json::{Value, json};
-use spacejo_api::events::Events;
+use spacejo_api::events::{Events, Notice};
 use spacejo_api::handlers::MAX_BODY_BYTES;
 use spacejo_api::server::app;
-use spacejo_api::{MemoryStore, Store};
 use tower::ServiceExt;
-
-fn store() -> Store {
-    Store::Memory(MemoryStore::new())
-}
 
 async fn send(router: axum::Router, request: Request<Body>) -> Response {
     match router.oneshot(request).await {
@@ -115,23 +112,22 @@ async fn without_an_interface_only_the_api_answers() {
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }
 
+/// La page et toute adresse sans extension (une page de l'application) reçoivent `index.html`, toujours
+/// revalidé ; un fichier haché est gardé un an ; le manifeste a son type.
 #[tokio::test]
 async fn the_interface_is_served_with_its_cache_rules() {
     let dir = static_dir("cache");
     let router = app(store(), Events::default(), Some(dir.clone()));
 
-    // La page : toujours revalidée.
     let response = send(router.clone(), get("/")).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.headers()[header::CACHE_CONTROL], "no-cache");
     assert!(body_text(response).await.contains("SpaceJo"));
 
-    // Une adresse sans extension est une page de l'application : on renvoie index.html.
     let response = send(router.clone(), get("/partie/ABCDEF")).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert!(body_text(response).await.contains("SpaceJo"));
 
-    // Un fichier haché : gardé un an.
     let response = send(router.clone(), get("/assets/app-1a2b.js")).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert!(
@@ -148,7 +144,6 @@ async fn the_interface_is_served_with_its_cache_rules() {
     );
     assert!(response.headers().get(header::CONTENT_ENCODING).is_none());
 
-    // Le manifeste, avec son type.
     let response = send(router, get("/manifest.webmanifest")).await;
     assert_eq!(
         response.headers()[header::CONTENT_TYPE],
@@ -205,19 +200,19 @@ async fn next_event(body: &mut axum::body::BodyDataStream) -> String {
     }
 }
 
+/// Alice crée une partie et un navigateur s'abonne à ses avis. Bob rejoint : la partie passe à la version 2,
+/// l'avis arrive aussitôt. Une erreur ne publie rien ; à l'arrêt du serveur, le flux se termine.
 #[tokio::test]
 async fn game_changes_are_pushed_to_subscribers() {
     let events = Events::default();
     let router = app(store(), events.clone(), None);
 
-    // Alice crée une partie.
     let request = Request::post("/api/create")
         .body(Body::from(json!({ "name": "Alice" }).to_string()))
         .unwrap();
     let created = body_json(send(router.clone(), request).await).await;
     let code = created["code"].as_str().unwrap().to_string();
 
-    // Un navigateur s'abonne aux avis de cette partie.
     let response = send(router.clone(), get(&format!("/api/events?code={code}"))).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
@@ -226,7 +221,6 @@ async fn game_changes_are_pushed_to_subscribers() {
     );
     let mut stream = response.into_body().into_data_stream();
 
-    // Bob rejoint : la partie passe à la version 2, l'avis arrive aussitôt.
     let request = Request::post("/api/join")
         .body(Body::from(
             json!({ "code": code, "name": "Bob" }).to_string(),
@@ -237,7 +231,6 @@ async fn game_changes_are_pushed_to_subscribers() {
     assert!(event.contains("event: version"), "{event}");
     assert!(event.contains("data: 2"), "{event}");
 
-    // Un polling (même version) ne republie rien ; une erreur non plus.
     let request = Request::post("/api/join")
         .body(Body::from(json!({ "code": code, "name": "" }).to_string()))
         .unwrap();
@@ -245,10 +238,9 @@ async fn game_changes_are_pushed_to_subscribers() {
         send(router, request).await.status(),
         StatusCode::BAD_REQUEST
     );
-    events.publish(&code, 3);
+    events.notify(&code, Notice::Version(3));
     assert!(next_event(&mut stream).await.contains("data: 3"));
 
-    // À l'arrêt du serveur, le flux se termine.
     events.close_all();
     let end = tokio::time::timeout(std::time::Duration::from_secs(2), stream.next()).await;
     assert!(matches!(end, Ok(None)));
@@ -274,6 +266,7 @@ fn create_from(ip: &str) -> Request<Body> {
         .unwrap()
 }
 
+/// Une autre adresse n'est pas concernée.
 #[tokio::test]
 async fn too_many_creations_from_one_address_are_refused_with_retry_after() {
     use spacejo_api::rate_limit::CREATE_PER_MINUTE;
@@ -292,11 +285,11 @@ async fn too_many_creations_from_one_address_are_refused_with_retry_after() {
     assert!((1..=60).contains(&retry_after));
     assert_eq!(body_json(response).await["error"]["code"], "rate_limited");
 
-    // Une autre adresse n'est pas concernée.
     let response = send(router, create_from("198.51.100.8")).await;
     assert_eq!(response.status(), StatusCode::CREATED);
 }
 
+/// L'avis ne porte que le numéro du message, jamais son texte.
 #[tokio::test]
 async fn chat_messages_are_pushed_to_subscribers_without_their_text() {
     let events = Events::default();
@@ -320,13 +313,13 @@ async fn chat_messages_are_pushed_to_subscribers_without_their_text() {
     let sent = body_json(send(router, request).await).await;
     let id = sent["message"]["id"].as_i64().unwrap();
 
-    // L'avis ne porte que le numéro du message, jamais son texte.
     let event = next_event(&mut stream).await;
     assert!(event.contains("event: chat"), "{event}");
     assert!(event.contains(&format!("data: {id}")), "{event}");
     assert!(!event.contains("secret"), "{event}");
 }
 
+/// L'abonnement est pris APRÈS l'envoi du message : le premier avis reçu est celui de la réaction.
 #[tokio::test]
 async fn reactions_are_pushed_as_reaction_events_not_as_new_messages() {
     let events = Events::default();
@@ -346,7 +339,6 @@ async fn reactions_are_pushed_as_reaction_events_not_as_new_messages() {
     let sent = body_json(send(router.clone(), request).await).await;
     let id = sent["message"]["id"].as_i64().unwrap();
 
-    // Abonné APRÈS l'envoi du message : le premier avis reçu est celui de la réaction.
     let response = send(router.clone(), get(&format!("/api/events?code={code}"))).await;
     let mut stream = response.into_body().into_data_stream();
     let request = Request::post("/api/react")

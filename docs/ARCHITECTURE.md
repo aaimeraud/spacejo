@@ -111,14 +111,14 @@ Les routes et leurs formats JSON sont décrits dans [CONTRACT.md](CONTRACT.md).
 
 | Fichier | Rôle |
 |---|---|
-| `src/handlers.rs` | les treize opérations (dont la liste des parties publiques et la visibilité), indépendantes du serveur HTTP (`handle(store, endpoint, request)`) |
+| `src/handlers.rs` | les opérations de l'API (dont la liste des parties publiques et la visibilité), indépendantes du serveur HTTP (`handle(store, endpoint, &request)`). Les étapes communes vivent dans des fonctions partagées : `load_as_player` (code, jeton, chargement, joueur, version attendue), `save_as_player` et `payload_after_write` (sauvegarde puis réponse), `query_params` (paramètres de `GET`) |
 | `src/auth.rs` | jetons (256 bits, hachage SHA-256, comparaison en temps constant), codes de partie, graines |
 | `src/stored.rs` | `StoredGame` (ce qui est dans `games.state`) et `STATE_VERSION` |
 | `src/store.rs` | `Store` : PostgreSQL (`sqlx`) ou mémoire, avec le verrou optimiste ; liste des parties publiques au salon (`list_public`) et visibilité (`set_public`) |
 | `src/events.rs` | avis de changement (nouvelle version, nouveau message du chat, réactions changées : `Notice`), un canal `broadcast` par partie, poussés aux navigateurs par `GET /api/events` |
 | `src/server.rs` | serveur `axum` : `/api/health`, `/api/*` vers `handlers` (réponses compressées), fichiers de l'interface par `tower-http` (version gzip, règles de cache, retour à `index.html` pour une page de l'application) |
 | `src/error.rs` | `ApiError` (statut, code, message) et conversion depuis `GameError` |
-| `src/rate_limit.rs` | limitation de débit par adresse IP (fenêtre fixe d'une minute, compteurs en mémoire) sur `create`, `join` et `public-games` |
+| `src/rate_limit.rs` | limitation de débit par adresse IP (fenêtre fixe d'une minute, compteurs en mémoire) sur `create`, `join`, `public-games`, `chat` et `react` |
 
 ### Parcours d'une action, du clic à la réponse
 
@@ -128,13 +128,16 @@ Les routes et leurs formats JSON sont décrits dans [CONTRACT.md](CONTRACT.md).
 2. Le serveur (`server.rs`) reconnaît la route `Endpoint::Action` d'après le chemin. Le corps est lu avec une
    taille maximale (16 Kio), puis `handlers::handle` prend le relais.
 3. Le corps est validé (`serde` refuse champ inconnu, valeur inconnue, type incorrect → 400).
-4. La partie est chargée par son code : `SELECT id, state, version FROM games WHERE code = $1`. Le JSON
-   est relu par `StoredGame::decode`, qui vérifie `state_version`.
-5. Le jeton est haché et comparé aux hachages stockés : on obtient l'identifiant du joueur (sinon 401).
-6. Si `expected_version` diffère de `version` : 409, rien n'est écrit (écran périmé ou requête rejouée).
+4. `load_as_player` enchaîne, dans cet ordre, les étapes communes à toutes les requêtes d'un joueur :
+   - le code de partie est normalisé et vérifié (400), puis la présence de l'en-tête `X-Player-Token` (401) ;
+   - la partie est chargée par son code (`games` : identifiant, état, version, visibilité, temps d'inactivité ;
+     404 si elle n'existe pas). Le JSON est relu par `StoredGame::decode`, qui vérifie `state_version` ;
+   - le jeton est haché et comparé aux hachages stockés : on obtient l'identifiant du joueur (sinon 401) ;
+   - si `expected_version` diffère de `version` : 409, rien n'est écrit (écran périmé ou requête rejouée).
+   Chaque opération appelle cette même fonction : une nouvelle route ne peut pas oublier une vérification.
 7. `spacejo_core::apply(&mut game, joueur, action)` applique la règle ; une erreur de jeu donne 422.
 8. Sauvegarde avec verrou optimiste (ci-dessous). Si quelqu'un a écrit entre-temps : 409.
-9. Réponse : `{ version, view }`, où `view = view_for(&game, joueur)`. L'interface affiche cette vue ; les
+9. Réponse : `{ version, public, view, presence, waiting }`, où `view = view_for(&game, joueur)`. L'interface affiche cette vue ; les
    autres joueurs la verront à leur prochain polling (`GET /api/state`, toutes les 2 secondes).
 
 Aucune donnée de partie n'est gardée en mémoire entre deux requêtes : chaque requête recharge tout. Seul
@@ -380,11 +383,12 @@ Choix et alternatives : [decisions/2026-11-04-chat.md](decisions/2026-11-04-chat
 
 Le serveur ne garde rien en mémoire et ne lance aucune tâche de fond : tout se décide pendant les requêtes.
 
-1. Chaque requête d'un joueur identifié met à jour `presence.last_seen` (`Store::touch`). Cette table est séparée
+1. Chaque requête d'un joueur identifié met à jour `presence.last_seen` (`Store::touch_presence`). Cette table est séparée
    de `games` : la présence ne change ni l'état ni la version, donc aucun conflit de verrou optimiste.
 2. Un joueur est **absent** s'il n'a rien demandé depuis `PRESENCE_TIMEOUT_SECS` (15 s ; l'interface interroge
    le serveur toutes les 2 s, et un onglet fermé n'interroge plus).
-3. Si un absent bloque la partie (c'est son tour, ou il doit retourner ses cartes de mise en place) et que la partie
+3. Si un absent bloque la partie (il fait partie des joueurs attendus, `Game::awaited_players` : celui dont c'est le
+   tour, ou ceux qui doivent encore retourner leurs cartes de mise en place) et que la partie
    n'a pas été modifiée depuis `ABSENT_TURN_WAIT_SECS` (45 s, `games.updated_at`), la prochaine lecture de l'état
    par un joueur présent appelle `Game::skip_absent` puis sauvegarde avec le verrou optimiste.
 4. `skip_absent` (dans le core, sans horloge) défausse la carte en main ou retourne les cartes de mise en place,

@@ -5,6 +5,12 @@
 //! - `PORT` : port d'écoute (3000 par défaut, fourni par Render en production).
 //! - `STATIC_DIR` : dossier de l'interface construite (`web/dist` par défaut) ; absent, seule l'API répond.
 //!
+//! Au démarrage, le ménage des données expirées passe une première fois (`purge_expired`). Le serveur écoute
+//! sur `0.0.0.0`, pour accepter les connexions venues de l'extérieur du conteneur (obligatoire sur Render), et
+//! chaque requête connaît l'adresse de sa connexion (`into_make_service_with_connect_info`), utile à la
+//! limitation de débit en local, sans l'en-tête de Cloudflare. À l'arrêt, les flux d'avis encore ouverts sont
+//! fermés (`Events::close_all`) : sinon l'arrêt les attendrait sans fin.
+//!
 //! Lancement : `cargo run` (voir README).
 
 use std::net::{Ipv4Addr, SocketAddr};
@@ -32,7 +38,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             Store::Memory(MemoryStore::new())
         }
     };
-    // Ménage au démarrage : anciennes parties et chats des parties finies (ASSUMPTIONS.md, n° 40 et 41).
     spacejo_api::handlers::purge_expired(&store).await;
 
     let static_dir = PathBuf::from(
@@ -55,20 +60,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .map_err(|_| format!("{PORT_VAR} invalide : {value}"))?,
         Err(_) => DEFAULT_PORT,
     };
-    // 0.0.0.0 : accepte les connexions venues de l'extérieur du conteneur (obligatoire sur Render).
     let address = SocketAddr::from((Ipv4Addr::UNSPECIFIED, port));
     let listener = tokio::net::TcpListener::bind(address).await?;
     println!("SpaceJo écoute sur le port {port}");
     let events = Events::default();
     let closing = events.clone();
-    // `into_make_service_with_connect_info` : chaque requête connaît l'adresse de la connexion (limitation de
-    // débit, quand l'en-tête de Cloudflare est absent, en local).
     let service =
         app(store, events, static_dir).into_make_service_with_connect_info::<SocketAddr>();
     axum::serve(listener, service)
         .with_graceful_shutdown(async move {
             shutdown_signal().await;
-            // Termine les flux d'avis encore ouverts : sinon l'arrêt les attendrait sans fin.
             closing.close_all();
         })
         .await?;
@@ -77,10 +78,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// Attend Ctrl+C ou SIGTERM (envoyé par Render avant d'arrêter une instance) : les requêtes en cours se
-/// terminent avant l'arrêt.
+/// terminent avant l'arrêt. Si l'écoute d'un des deux signaux échoue, on attend l'autre indéfiniment.
 async fn shutdown_signal() {
     let ctrl_c = async {
-        // Si l'écoute du signal échoue, on attend indéfiniment : SIGTERM reste possible.
         if tokio::signal::ctrl_c().await.is_err() {
             std::future::pending::<()>().await;
         }

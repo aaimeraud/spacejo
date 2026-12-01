@@ -9,7 +9,7 @@ mod common;
 
 use serde_json::{Value, json};
 use spacejo_api::stored::StateError;
-use spacejo_api::{MemoryStore, STATE_VERSION, Store, StoredGame};
+use spacejo_api::{Endpoint, MemoryStore, STATE_VERSION, Store, StoredGame};
 use spacejo_core::{DeckSize, Phase};
 
 fn fixture(name: &str) -> Value {
@@ -21,6 +21,7 @@ fn fixture_v1() -> Value {
     fixture("state_v1.json")
 }
 
+/// Relire puis réécrire redonne exactement le même JSON : le format n'a pas bougé.
 #[test]
 fn the_frozen_v5_example_is_still_readable_and_unchanged() {
     let value = fixture("state_v5.json");
@@ -29,10 +30,10 @@ fn the_frozen_v5_example_is_still_readable_and_unchanged() {
     assert_eq!(stored.game.players.len(), 2);
     assert!(matches!(stored.game.phase, Phase::Playing(_)));
     assert_eq!(stored.game.card_count(), 150);
-    // Relire puis réécrire redonne exactement le même JSON : le format n'a pas bougé.
     assert_eq!(stored.encode().unwrap(), value);
 }
 
+/// La migration ne change rien d'autre : même JSON, plus `next_round_votes` et la nouvelle version.
 #[test]
 fn a_v4_game_is_migrated_to_v5_without_votes() {
     let value = fixture("state_v4.json");
@@ -40,13 +41,13 @@ fn a_v4_game_is_migrated_to_v5_without_votes() {
     let stored = StoredGame::decode(value.clone()).expect("la version 4 doit être migrée");
     assert_eq!(stored.state_version, 5);
     assert!(stored.game.next_round_votes.is_empty());
-    // La migration ne change rien d'autre : même JSON, plus `next_round_votes` et la nouvelle version.
     let mut expected = value;
     expected["state_version"] = json!(5);
     expected["game"]["next_round_votes"] = json!([]);
     assert_eq!(stored.encode().unwrap(), expected);
 }
 
+/// La migration ne change rien d'autre : même JSON, plus `rules.deck`, `next_round_votes` et la nouvelle version.
 #[test]
 fn a_v3_game_is_migrated_to_v5_with_the_full_deck() {
     let value = fixture("state_v3.json");
@@ -54,7 +55,6 @@ fn a_v3_game_is_migrated_to_v5_with_the_full_deck() {
     let stored = StoredGame::decode(value.clone()).expect("la version 3 doit être migrée");
     assert_eq!(stored.state_version, 5);
     assert_eq!(stored.game.rules.deck, DeckSize::Full);
-    // La migration ne change rien d'autre : même JSON, plus `rules.deck`, `next_round_votes` et la nouvelle version.
     let mut expected = value;
     expected["state_version"] = json!(5);
     expected["game"]["rules"]["deck"] = json!("Full");
@@ -62,6 +62,8 @@ fn a_v3_game_is_migrated_to_v5_with_the_full_deck() {
     assert_eq!(stored.encode().unwrap(), expected);
 }
 
+/// Les migrations s'enchaînent (2 → 3 → 4 → 5) : même JSON, plus `abandoned`, `rules.deck`, `next_round_votes`
+/// et la nouvelle version.
 #[test]
 fn a_v2_game_is_migrated_to_v5() {
     let value = fixture("state_v2.json");
@@ -69,7 +71,6 @@ fn a_v2_game_is_migrated_to_v5() {
     let stored = StoredGame::decode(value.clone()).expect("la version 2 doit être migrée");
     assert_eq!(stored.state_version, 5);
     assert!(stored.game.players.iter().all(|p| !p.abandoned));
-    // Les migrations s'enchaînent (2 → 3 → 4 → 5) : même JSON, plus `abandoned`, `rules.deck`, `next_round_votes` et la nouvelle version.
     let mut expected = value;
     expected["state_version"] = json!(5);
     expected["game"]["rules"]["deck"] = json!("Full");
@@ -80,6 +81,8 @@ fn a_v2_game_is_migrated_to_v5() {
     assert_eq!(stored.encode().unwrap(), expected);
 }
 
+/// Les migrations s'enchaînent (1 → 2 → 3 → 4 → 5) et ne changent rien d'autre : même JSON, plus les champs
+/// ajoutés.
 #[test]
 fn a_v1_game_is_migrated_to_v5() {
     let value = fixture_v1();
@@ -92,7 +95,6 @@ fn a_v1_game_is_migrated_to_v5() {
         assert!(!player.abandoned);
     }
     assert_eq!(stored.game.card_count(), 150);
-    // Les migrations s'enchaînent (1 → 2 → 3 → 4 → 5) et ne changent rien d'autre : même JSON, plus les champs ajoutés.
     let mut expected = value;
     expected["state_version"] = json!(5);
     expected["game"]["rules"]["deck"] = json!("Full");
@@ -151,7 +153,7 @@ async fn the_api_answers_with_a_clear_error_for_an_unreadable_state() {
     value["state_version"] = json!(7);
     memory.put_raw("K7MPQX", value).unwrap();
     let store = Store::Memory(memory);
-    let response = common::get_state(&store, "code=K7MPQX", Some("x")).await;
+    let response = common::get(&store, Endpoint::State, "code=K7MPQX", Some("x")).await;
     assert_eq!(response.status, 500);
     assert_eq!(response.body["error"]["code"], "unsupported_state_version");
 }

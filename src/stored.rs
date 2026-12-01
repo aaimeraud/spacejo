@@ -74,37 +74,38 @@ impl StoredGame {
         serde_json::to_value(self).map_err(|_| StateError::Corrupt)
     }
 
-    /// Relit un état stocké, en appliquant les migrations nécessaires.
-    pub fn decode(value: Value) -> Result<StoredGame, StateError> {
+    /// Relit un état stocké, en appliquant les migrations nécessaires. Chaque migration fait passer le JSON
+    /// d'une version à la suivante ; elles s'enchaînent depuis la version lue jusqu'à `STATE_VERSION`.
+    pub fn decode(mut value: Value) -> Result<StoredGame, StateError> {
         let version = value
             .get("state_version")
             .and_then(Value::as_u64)
             .ok_or(StateError::MissingVersion)?;
-        // Chaque migration fait passer le JSON d'une version à la suivante ; un exemple figé de chaque
-        // ancienne version est relu par `tests/state_version.rs`.
-        let value = match version {
-            1 => migrate_v4_to_v5(migrate_v3_to_v4(migrate_v2_to_v3(migrate_v1_to_v2(
-                value,
-            )?)?)?)?,
-            2 => migrate_v4_to_v5(migrate_v3_to_v4(migrate_v2_to_v3(value)?)?)?,
-            3 => migrate_v4_to_v5(migrate_v3_to_v4(value)?)?,
-            4 => migrate_v4_to_v5(value)?,
-            STATE_VERSION => value,
-            found if found > STATE_VERSION => return Err(StateError::TooNew { found }),
-            found => return Err(StateError::Unsupported { found }),
-        };
+        if version == 0 {
+            return Err(StateError::Unsupported { found: version });
+        }
+        if version > STATE_VERSION {
+            return Err(StateError::TooNew { found: version });
+        }
+        if version < 2 {
+            value = migrate_v1_to_v2(value)?;
+        }
+        if version < 3 {
+            value = migrate_v2_to_v3(value)?;
+        }
+        if version < 4 {
+            value = migrate_v3_to_v4(value)?;
+        }
+        if version < 5 {
+            value = migrate_v4_to_v5(value)?;
+        }
         serde_json::from_value(value).map_err(|_| StateError::Corrupt)
     }
 }
 
 /// v1 → v2 : chaque joueur reçoit `missed_turns: 0` et `eliminated: false` (personne n'était absent).
 fn migrate_v1_to_v2(mut value: Value) -> Result<Value, StateError> {
-    let players = value
-        .get_mut("game")
-        .and_then(|game| game.get_mut("players"))
-        .and_then(Value::as_array_mut)
-        .ok_or(StateError::Corrupt)?;
-    for player in players {
+    for player in players_mut(&mut value)? {
         let object = player.as_object_mut().ok_or(StateError::Corrupt)?;
         object.insert("missed_turns".to_string(), Value::from(0));
         object.insert("eliminated".to_string(), Value::from(false));
@@ -115,12 +116,7 @@ fn migrate_v1_to_v2(mut value: Value) -> Result<Value, StateError> {
 
 /// v2 → v3 : chaque joueur reçoit `abandoned: false` (le départ volontaire n'existait pas).
 fn migrate_v2_to_v3(mut value: Value) -> Result<Value, StateError> {
-    let players = value
-        .get_mut("game")
-        .and_then(|game| game.get_mut("players"))
-        .and_then(Value::as_array_mut)
-        .ok_or(StateError::Corrupt)?;
-    for player in players {
+    for player in players_mut(&mut value)? {
         let object = player.as_object_mut().ok_or(StateError::Corrupt)?;
         object.insert("abandoned".to_string(), Value::from(false));
     }
@@ -150,4 +146,13 @@ fn migrate_v4_to_v5(mut value: Value) -> Result<Value, StateError> {
     game.insert("next_round_votes".to_string(), Value::Array(Vec::new()));
     value["state_version"] = Value::from(5);
     Ok(value)
+}
+
+/// Joueurs de l'état JSON (`game.players`), à modifier par une migration.
+fn players_mut(value: &mut Value) -> Result<&mut Vec<Value>, StateError> {
+    value
+        .get_mut("game")
+        .and_then(|game| game.get_mut("players"))
+        .and_then(Value::as_array_mut)
+        .ok_or(StateError::Corrupt)
 }

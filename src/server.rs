@@ -66,6 +66,11 @@ struct AppState {
 
 /// L'application : routes de l'API, puis l'interface (si un dossier est donné) pour tout le reste.
 /// `events` est partagé avec l'appelant, qui le ferme à l'arrêt du serveur (`Events::close_all`).
+///
+/// Les réponses de l'API sont compressées (gzip) quand le navigateur l'accepte, car l'état d'une partie est relu
+/// toutes les 2 secondes ; les fichiers de l'interface, eux, sont déjà compressés au build. La fermeture `move`
+/// du fallback garde sa propre copie du dossier pour toutes les requêtes à venir :
+/// https://doc.rust-lang.org/stable/book/ch13-01-closures.html
 pub fn app(store: Store, events: Events, static_dir: Option<PathBuf>) -> Router {
     let router = Router::new()
         .route("/api/health", get(health))
@@ -76,12 +81,8 @@ pub fn app(store: Store, events: Events, static_dir: Option<PathBuf>) -> Router 
             events,
             limiter: RateLimiter::default(),
         })
-        // Réponses JSON compressées (gzip) quand le navigateur l'accepte : l'état d'une partie est relu
-        // toutes les 2 secondes. Ce calque ne couvre que les routes ci-dessus, pas les fichiers de
-        // l'interface, déjà compressés au build.
         .layer(CompressionLayer::new());
     match static_dir {
-        // `move` : la fermeture garde sa propre copie du chemin pour toutes les requêtes à venir.
         Some(dir) => router.fallback(move |request: Request| {
             let dir = dir.clone();
             async move { serve_static(&dir, request).await }
@@ -98,14 +99,15 @@ async fn health() -> Response {
     })
 }
 
-/// Toutes les routes `/api/...` : conversion vers `handlers::handle`, puis réponse JSON. Si la partie a
-/// une nouvelle version (un coup, une jonction, un tour d'absent passé pendant un polling…), les
-/// navigateurs abonnés sont prévenus aussitôt.
+/// Toutes les routes `/api/...` : limitation de débit, conversion vers `handlers::handle`, puis réponse JSON.
+/// Si la partie a une nouvelle version (un coup, une jonction, un tour d'absent passé pendant un polling…),
+/// les navigateurs abonnés sont prévenus aussitôt. Le journal ne note que la méthode, le chemin et le statut :
+/// jamais de jeton, de corps ni d'état.
 async fn api(State(state): State<AppState>, request: Request) -> Response {
     let method = request.method().clone();
     let path = request.uri().path().to_string();
-    // Limitation de débit (création, jonction, parties publiques, envoi de messages du chat).
-    let limited = Endpoint::from_path(&path)
+    let endpoint = Endpoint::from_path(&path);
+    let limited = endpoint
         .and_then(|endpoint| limit_for(endpoint).map(|limit| (endpoint, limit)))
         .and_then(|(endpoint, limit)| {
             state
@@ -121,18 +123,17 @@ async fn api(State(state): State<AppState>, request: Request) -> Response {
         }
         return response;
     }
-    let response = match Endpoint::from_path(&path) {
+    let response = match endpoint {
         None => ApiError::not_found().into(),
         Some(endpoint) => match read_request(request).await {
             Ok(api_request) => {
-                let response = handlers::handle(&state.store, endpoint, api_request.clone()).await;
+                let response = handlers::handle(&state.store, endpoint, &api_request).await;
                 announce(&state.events, endpoint, &api_request, &response);
                 response
             }
             Err(error) => error.into(),
         },
     };
-    // Journal minimal : méthode, chemin, statut. Jamais de jeton, de corps ni d'état.
     println!("{method} {path} → {}", response.status);
     json_response(response)
 }
@@ -156,8 +157,9 @@ fn client_ip(request: &Request) -> IpAddr {
 }
 
 /// Publie ce qu'annonce une réponse réussie : la version de la partie (`version`), le numéro d'un nouveau
-/// message du chat (`message.id`), ou celui du message dont les réactions ont changé (route `react`). Le code de la partie est dans la réponse (création, jonction), dans le corps
-/// JSON de la requête, ou dans ses paramètres d'URL (`state`).
+/// message du chat (`message.id`), ou celui du message dont les réactions ont changé (la réponse de la route
+/// `react` contient aussi le message, mais ce n'est pas un nouveau message). Le code de la partie est dans la
+/// réponse (création, jonction), dans le corps JSON de la requête, ou dans ses paramètres d'URL (`state`).
 fn announce(events: &Events, endpoint: Endpoint, request: &ApiRequest, response: &ApiResponse) {
     if !(200..300).contains(&response.status) {
         return;
@@ -185,22 +187,26 @@ fn announce(events: &Events, endpoint: Endpoint, request: &ApiRequest, response:
         return;
     };
     if let Some(version) = version {
-        events.publish(&code, version);
+        events.notify(&code, Notice::Version(version));
     }
     if let Some(id) = chat_message {
-        // La réponse d'une réaction contient aussi le message : ce n'est pas un nouveau message.
-        if endpoint == Endpoint::React {
-            events.publish_reaction(&code, id);
+        let notice = if endpoint == Endpoint::React {
+            Notice::Reaction(id)
         } else {
-            events.publish_chat(&code, id);
-        }
+            Notice::Chat(id)
+        };
+        events.notify(&code, notice);
     }
 }
 
 /// `GET /api/events?code=…` : flux d'avis (server-sent events) d'une partie. Chaque changement envoie
 /// un évènement `version` avec le nouveau numéro ; le navigateur relit alors l'état (avec son jeton).
 /// Pas de jeton ici (`EventSource` ne sait pas envoyer d'en-tête) : le flux ne révèle rien d'autre que
-/// le numéro de version.
+/// des numéros (version, message).
+///
+/// `unfold` transforme le récepteur en flux : chaque avis reçu devient un évènement SSE, et le flux se termine
+/// quand le canal est fermé (arrêt du serveur). Un abonné trop lent saute les avis manqués : le suivant suffit.
+/// L'en-tête `x-accel-buffering: no` demande aux proxys de ne pas retenir les évènements en mémoire tampon.
 async fn game_events(
     State(state): State<AppState>,
     Query(params): Query<HashMap<String, String>>,
@@ -212,8 +218,6 @@ async fn game_events(
         return json_response(ApiError::invalid_code().into());
     };
     let receiver = state.events.subscribe(&code);
-    // `unfold` transforme le récepteur en flux : chaque avis reçu devient un évènement SSE ; le flux se
-    // termine quand le canal est fermé (arrêt du serveur).
     let stream = futures_util::stream::unfold(receiver, |mut receiver| async move {
         loop {
             match receiver.recv().await {
@@ -229,7 +233,6 @@ async fn game_events(
                     };
                     return Some((Ok::<Event, Infallible>(event), receiver));
                 }
-                // Abonné trop lent : il a manqué des avis, le prochain suffira.
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
             }
@@ -237,7 +240,6 @@ async fn game_events(
     });
     let headers = [
         (header::CACHE_CONTROL, "no-cache"),
-        // Demande aux proxys de ne pas retenir les évènements en mémoire tampon.
         (header::HeaderName::from_static("x-accel-buffering"), "no"),
     ];
     let sse = Sse::new(stream).keep_alive(KeepAlive::new().interval(EVENTS_KEEP_ALIVE));
@@ -275,7 +277,8 @@ fn json_response(response: ApiResponse) -> Response {
 
 /// Sert un fichier de l'interface avec `tower-http` (types de contenu, `Last-Modified`, requêtes partielles,
 /// version `.gz` préparée au build quand le navigateur accepte gzip). Une adresse sans extension (`/`, ou une
-/// page de l'application) reçoit `index.html` ; un fichier absent, 404.
+/// page de l'application) reçoit `index.html` ; un fichier absent, 404 (ces services ne peuvent pas échouer :
+/// leur erreur est `Infallible`).
 async fn serve_static(dir: &Path, request: Request) -> Response {
     if request.method() != Method::GET && request.method() != Method::HEAD {
         return StatusCode::METHOD_NOT_ALLOWED.into_response();
@@ -295,7 +298,6 @@ async fn serve_static(dir: &Path, request: Request) -> Response {
             .oneshot(request)
             .await
     };
-    // Ces services ne peuvent pas échouer (`Infallible`) : un fichier absent donne une réponse 404.
     let mut response = match result {
         Ok(response) => response.map(Body::new),
         Err(never) => match never {},

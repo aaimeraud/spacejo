@@ -134,13 +134,14 @@ impl ApiError {
 
 /// Conversion d'une erreur du jeu en erreur HTTP. `From` permet d'utiliser `?` directement
 /// sur un `Result<_, GameError>` dans une fonction qui renvoie `Result<_, ApiError>`.
+/// `UnknownPlayer` et `NotEnoughCards` deviennent une erreur interne : elles ne devraient jamais
+/// arriver, l'API n'utilisant que des joueurs identifiés par leur jeton.
 /// https://doc.rust-lang.org/stable/book/ch09-02-recoverable-errors-with-result.html#a-shortcut-for-propagating-errors-the--operator
 impl From<GameError> for ApiError {
     fn from(error: GameError) -> Self {
         let status = match error {
             GameError::InvalidName | GameError::InvalidRules => 400,
             GameError::NotHost => 403,
-            // Ne devrait jamais arriver : l'API n'utilise que des joueurs identifiés par leur jeton.
             GameError::UnknownPlayer | GameError::NotEnoughCards => return ApiError::internal(),
             _ => 422,
         };

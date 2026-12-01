@@ -63,7 +63,10 @@ impl RateLimiter {
         self.check_at(ip, endpoint, limit, Instant::now())
     }
 
-    /// Comme `check`, avec l'instant donné (les tests font passer le temps sans attendre).
+    /// Comme `check`, avec l'instant donné (les tests font passer le temps sans attendre). Si le verrou est
+    /// inutilisable (un autre fil a paniqué en le tenant), la requête passe : mieux vaut ne pas limiter que
+    /// bloquer le jeu. Le délai renvoyé est arrondi au-dessus, et vaut au moins 1 s (« réessayez dans 0 s »
+    /// n'aurait pas de sens).
     pub fn check_at(
         &self,
         ip: IpAddr,
@@ -71,7 +74,6 @@ impl RateLimiter {
         limit: u32,
         now: Instant,
     ) -> Result<(), u64> {
-        // Verrou inutilisable (un autre fil a paniqué en le tenant) : on laisse passer plutôt que de bloquer le jeu.
         let Ok(mut windows) = self.windows.lock() else {
             return Ok(());
         };
@@ -82,7 +84,6 @@ impl RateLimiter {
             started: now,
             count: 0,
         });
-        // Fenêtre terminée : on repart de zéro.
         if now.duration_since(window.started) >= RATE_WINDOW {
             *window = Window {
                 started: now,
@@ -91,7 +92,6 @@ impl RateLimiter {
         }
         if window.count >= limit {
             let left = RATE_WINDOW.saturating_sub(now.duration_since(window.started));
-            // Arrondi au-dessus, et au moins 1 s : « réessayez dans 0 s » n'aurait pas de sens.
             return Err(left.as_secs_f64().ceil().max(1.0) as u64);
         }
         window.count += 1;
@@ -116,7 +116,6 @@ mod tests {
         }
         let later = start + Duration::from_secs(20);
         assert_eq!(limiter.check_at(ALICE, Endpoint::Create, 3, later), Err(40));
-        // Fenêtre suivante : de nouveau permis.
         let next = start + RATE_WINDOW;
         assert_eq!(limiter.check_at(ALICE, Endpoint::Create, 3, next), Ok(()));
     }

@@ -8,8 +8,8 @@
 //! écrit SEULEMENT si `version` n'a pas changé (`UPDATE ... WHERE id = $1 AND version = $2`). Si
 //! quelqu'un a écrit entre-temps, aucune ligne n'est modifiée : c'est un conflit, rien n'est écrit.
 //!
-//! Présence : chaque requête d'un joueur note l'heure de son passage (`touch`). C'est le seul endroit
-//! de l'API qui dépend de l'horloge ; le core, lui, n'en sait rien.
+//! Présence : chaque requête d'un joueur note l'heure de son passage (`touch_presence`). C'est le seul
+//! endroit de l'API qui dépend de l'horloge ; le core, lui, n'en sait rien.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
@@ -226,26 +226,17 @@ impl Store {
         }
     }
 
-    /// Note qu'un joueur vient de faire une requête. Ne touche ni l'état ni la version de la partie.
-    pub async fn touch(&self, id: i64, player: usize) -> Result<(), StoreError> {
-        match self {
-            Store::Memory(store) => store.touch(id, player),
-            Store::Postgres(store) => store.touch(id, player).await,
-        }
-    }
-
-    /// `touch` puis `presence` en une seule requête (un seul aller-retour vers la base) : c'est ce que
-    /// fait chaque requête d'un joueur identifié. Le joueur qui vient d'être noté a 0 seconde d'inactivité.
+    /// Note qu'un joueur vient de faire une requête, puis lit la présence de tous (comme `presence`), en une
+    /// seule requête (un seul aller-retour vers la base) : c'est ce que fait chaque requête d'un joueur
+    /// identifié. Le joueur qui vient d'être noté a 0 seconde d'inactivité. Ne touche ni l'état ni la version
+    /// de la partie.
     pub async fn touch_presence(
         &self,
         id: i64,
         player: usize,
     ) -> Result<HashMap<usize, f64>, StoreError> {
         match self {
-            Store::Memory(store) => {
-                store.touch(id, player)?;
-                store.presence(id)
-            }
+            Store::Memory(store) => store.touch_presence(id, player),
             Store::Postgres(store) => store.touch_presence(id, player).await,
         }
     }
@@ -267,10 +258,6 @@ impl Store {
         }
     }
 }
-
-// ---------------------------------------------------------------------------------------------
-// Stockage en mémoire
-// ---------------------------------------------------------------------------------------------
 
 /// Une partie en mémoire : la ligne de `games`, avec l'instant de la dernière écriture.
 #[derive(Clone, Debug)]
@@ -338,6 +325,16 @@ impl MemoryTables {
     fn now(&self) -> Instant {
         Instant::now() + self.skew
     }
+
+    /// Secondes écoulées depuis la dernière requête de chaque joueur vu de la partie `id`.
+    fn presence_of(&self, id: i64) -> HashMap<usize, f64> {
+        let now = self.now();
+        self.presence
+            .iter()
+            .filter(|((game, _), _)| *game == id)
+            .map(|((_, player), seen)| (*player, now.duration_since(*seen).as_secs_f64()))
+            .collect()
+    }
 }
 
 impl MemoryStore {
@@ -379,6 +376,8 @@ impl MemoryStore {
         }))
     }
 
+    /// Mêmes filtres et même ordre que la requête SQL de `PgStore::list_public` (à date égale, la partie créée
+    /// en dernier d'abord).
     fn list_public(
         &self,
         host_timeout_secs: f64,
@@ -387,7 +386,6 @@ impl MemoryStore {
     ) -> Result<Vec<PublicRow>, StoreError> {
         let tables = self.tables.lock().map_err(|_| StoreError::Poisoned)?;
         let now = tables.now();
-        // Mêmes filtres que la requête SQL de `PgStore::list_public`.
         let host_present = |id: i64| {
             tables
                 .presence
@@ -405,7 +403,6 @@ impl MemoryStore {
             })
             .filter(|(_, row)| host_present(row.id))
             .collect();
-        // Les plus récentes d'abord ; à égalité, la dernière créée.
         rows.sort_by(|(_, a), (_, b)| b.updated_at.cmp(&a.updated_at).then(b.id.cmp(&a.id)));
         Ok(rows
             .into_iter()
@@ -418,40 +415,33 @@ impl MemoryStore {
     }
 
     fn save(&self, id: i64, state: &Value, expected_version: i32) -> Result<i32, StoreError> {
-        let mut tables = self.tables.lock().map_err(|_| StoreError::Poisoned)?;
-        let now = tables.now();
-        // Même règle que le `WHERE id = $1 AND version = $2` de PostgreSQL.
-        match tables
-            .games
-            .values_mut()
-            .find(|r| r.id == id && r.version == expected_version)
-        {
-            Some(row) => {
-                row.state = state.clone();
-                row.version += 1;
-                row.updated_at = now;
-                Ok(row.version)
-            }
-            None => Err(StoreError::Conflict),
-        }
+        self.bump_row(id, expected_version, |row| row.state = state.clone())
     }
 
     fn set_public(&self, id: i64, public: bool, expected_version: i32) -> Result<i32, StoreError> {
+        self.bump_row(id, expected_version, |row| row.public = public)
+    }
+
+    /// Verrou optimiste en mémoire, même règle que le `WHERE id = $1 AND version = $2` de PostgreSQL : la ligne
+    /// n'est modifiée (`update`, puis version suivante et date d'écriture) que si sa version vaut toujours
+    /// `expected_version`. Renvoie la nouvelle version.
+    fn bump_row(
+        &self,
+        id: i64,
+        expected_version: i32,
+        update: impl FnOnce(&mut MemoryRow),
+    ) -> Result<i32, StoreError> {
         let mut tables = self.tables.lock().map_err(|_| StoreError::Poisoned)?;
         let now = tables.now();
-        match tables
+        let row = tables
             .games
             .values_mut()
             .find(|r| r.id == id && r.version == expected_version)
-        {
-            Some(row) => {
-                row.public = public;
-                row.version += 1;
-                row.updated_at = now;
-                Ok(row.version)
-            }
-            None => Err(StoreError::Conflict),
-        }
+            .ok_or(StoreError::Conflict)?;
+        update(row);
+        row.version += 1;
+        row.updated_at = now;
+        Ok(row.version)
     }
 
     fn insert_message(
@@ -487,7 +477,6 @@ impl MemoryStore {
             .filter(|(game, message)| *game == game_id && message.id > after)
             .map(|(_, message)| message)
             .collect();
-        // Les `limit` derniers, dans l'ordre d'envoi.
         let skip = matching.len().saturating_sub(limit);
         Ok(matching
             .into_iter()
@@ -499,7 +488,6 @@ impl MemoryStore {
     fn purge_chats(&self) -> Result<u64, StoreError> {
         let mut tables = self.tables.lock().map_err(|_| StoreError::Poisoned)?;
         let now = tables.now();
-        // Parties dont le chat doit disparaître : finies depuis assez longtemps.
         let expired: Vec<i64> = tables
             .games
             .values()
@@ -512,6 +500,7 @@ impl MemoryStore {
         Ok(tables.remove_chats_of(&expired))
     }
 
+    /// Comme `ON DELETE CASCADE` en base : la présence, les messages et les réactions partent avec la partie.
     fn purge_games(&self) -> Result<u64, StoreError> {
         let mut tables = self.tables.lock().map_err(|_| StoreError::Poisoned)?;
         let now = tables.now();
@@ -521,7 +510,6 @@ impl MemoryStore {
             .filter(|row| now.saturating_duration_since(row.updated_at) >= GAME_KEPT_WHEN_IDLE)
             .map(|row| row.id)
             .collect();
-        // Comme `ON DELETE CASCADE` en base : la présence, les messages et les réactions partent avec la partie.
         tables.remove_chats_of(&expired);
         tables
             .presence
@@ -564,16 +552,15 @@ impl MemoryStore {
         Ok(message)
     }
 
-    fn touch(&self, id: i64, player: usize) -> Result<(), StoreError> {
+    fn touch_presence(&self, id: i64, player: usize) -> Result<HashMap<usize, f64>, StoreError> {
         let mut tables = self.tables.lock().map_err(|_| StoreError::Poisoned)?;
         let now = tables.now();
         tables.presence.insert((id, player), now);
-        Ok(())
+        Ok(tables.presence_of(id))
     }
 
     fn remove_player_presence(&self, id: i64, player: usize) -> Result<(), StoreError> {
         let mut tables = self.tables.lock().map_err(|_| StoreError::Poisoned)?;
-        // On retire toutes les lignes de la partie, puis on remet celles des autres joueurs à leur nouvelle place.
         let rows: Vec<(usize, Instant)> = tables
             .presence
             .iter()
@@ -592,13 +579,7 @@ impl MemoryStore {
 
     fn presence(&self, id: i64) -> Result<HashMap<usize, f64>, StoreError> {
         let tables = self.tables.lock().map_err(|_| StoreError::Poisoned)?;
-        let now = tables.now();
-        Ok(tables
-            .presence
-            .iter()
-            .filter(|((game, _), _)| *game == id)
-            .map(|((_, player), seen)| (*player, now.duration_since(*seen).as_secs_f64()))
-            .collect())
+        Ok(tables.presence_of(id))
     }
 
     /// Fait avancer l'horloge de ce stockage (tests uniquement : simuler une absence).
@@ -635,10 +616,6 @@ impl MemoryStore {
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// PostgreSQL
-// ---------------------------------------------------------------------------------------------
-
 /// Accès à PostgreSQL par un pool de connexions `sqlx`.
 #[derive(Clone, Debug)]
 pub struct PgStore {
@@ -668,6 +645,7 @@ impl PgStore {
         &self.pool
     }
 
+    /// Un code déjà pris viole la contrainte `UNIQUE` sur `code` : `CodeTaken`.
     async fn insert(&self, code: &str, state: &Value, public: bool) -> Result<Record, StoreError> {
         let result = sqlx::query_as::<_, (i64, i32)>(
             "INSERT INTO games (code, state, version, public) VALUES ($1, $2, 1, $3) \
@@ -686,7 +664,6 @@ impl PgStore {
                 idle_seconds: 0.0,
                 public,
             }),
-            // Violation de la contrainte UNIQUE sur `code`.
             Err(sqlx::Error::Database(db)) if db.is_unique_violation() => {
                 Err(StoreError::CodeTaken)
             }
@@ -694,8 +671,8 @@ impl PgStore {
         }
     }
 
+    /// L'inactivité est calculée avec l'heure de PostgreSQL (`now()`), la même pour tous les serveurs.
     async fn load(&self, code: &str) -> Result<Option<Record>, StoreError> {
-        // L'heure vient de PostgreSQL (`now()`), la même pour toutes les fonctions.
         let row = sqlx::query_as::<_, (i64, Value, i32, f64, bool)>(
             "SELECT id, state, version, EXTRACT(EPOCH FROM now() - updated_at)::float8, public \
              FROM games WHERE code = $1",
@@ -715,15 +692,15 @@ impl PgStore {
         )
     }
 
+    /// La phase et le nombre de joueurs sont lus dans l'état JSONB ; la présence de l'hôte, par une jointure
+    /// sur `presence`. L'index partiel `games_public_recent` (migration 0003) limite la recherche aux parties
+    /// publiques.
     async fn list_public(
         &self,
         host_timeout_secs: f64,
         max_players: usize,
         limit: usize,
     ) -> Result<Vec<PublicRow>, StoreError> {
-        // Parties publiques au salon et pas pleines (phase et joueurs lus dans l'état JSONB), dont l'hôte
-        // est présent. L'index partiel `games_public_recent` (migration 0003) limite la recherche aux
-        // parties publiques.
         let rows = sqlx::query_as::<_, (String, Value)>(
             "SELECT g.code, g.state FROM games g \
              JOIN presence p ON p.game_id = g.id AND p.player_id = $1 \
@@ -748,8 +725,9 @@ impl PgStore {
             .collect())
     }
 
+    /// Le cœur du verrou optimiste : la ligne n'est modifiée que si la version n'a pas bougé ; sinon, aucune
+    /// ligne n'est renvoyée et c'est un conflit.
     async fn save(&self, id: i64, state: &Value, expected_version: i32) -> Result<i32, StoreError> {
-        // Le cœur du verrou optimiste : la ligne n'est modifiée que si la version n'a pas bougé.
         let row = sqlx::query_as::<_, (i32,)>(
             "UPDATE games SET state = $1, version = version + 1, updated_at = now() \
              WHERE id = $2 AND version = $3 RETURNING version",
@@ -815,13 +793,14 @@ impl PgStore {
         })
     }
 
+    /// Les `limit` plus récents sont lus en ordre décroissant (`ORDER BY id DESC LIMIT`), puis remis dans l'ordre
+    /// d'envoi. Les réactions de tous ces messages sont lues en une seule requête (`reactions_of`).
     async fn messages(
         &self,
         game_id: i64,
         after: i64,
         limit: usize,
     ) -> Result<Vec<ChatMessage>, StoreError> {
-        // Les `limit` plus récents (ordre décroissant), remis ensuite dans l'ordre d'envoi.
         let rows = sqlx::query_as::<_, (i64, i32, String, String)>(
             "SELECT id, player_id, name, body FROM chat_messages \
              WHERE game_id = $1 AND id > $2 ORDER BY id DESC LIMIT $3",
@@ -845,7 +824,6 @@ impl PgStore {
                 })
             })
             .collect();
-        // Une seule requête pour les réactions de tous ces messages (`ANY` : le numéro est dans la liste).
         let ids: Vec<i64> = messages.iter().map(|m| m.id).collect();
         let reactions = self.reactions_of(&ids).await?;
         for message in &mut messages {
@@ -858,7 +836,7 @@ impl PgStore {
         Ok(messages)
     }
 
-    /// Réactions des messages `ids`, par message puis par joueur.
+    /// Réactions des messages `ids` (`ANY` : le numéro est dans la liste), par message puis par joueur.
     async fn reactions_of(&self, ids: &[i64]) -> Result<Vec<(i64, ChatReaction)>, StoreError> {
         let rows = sqlx::query_as::<_, (i64, i32, String)>(
             "SELECT message_id, player_id, reaction FROM chat_reactions \
@@ -878,9 +856,9 @@ impl PgStore {
             .collect())
     }
 
+    /// Une seule requête : `DELETE … USING games` relie chaque message à sa partie ; les réactions partent avec
+    /// leur message (`ON DELETE CASCADE`). `->>` lit la phase en texte : « GameOver » pour une partie finie.
     async fn purge_chats(&self) -> Result<u64, StoreError> {
-        // Une seule requête : `DELETE … USING games` relie chaque message à sa partie ; les réactions partent avec
-        // leur message (`ON DELETE CASCADE`). `->>` lit la phase en texte : « GameOver » pour une partie finie.
         let (deleted,) = sqlx::query_as::<_, (i64,)>(
             "WITH deleted AS ( \
                  DELETE FROM chat_messages m USING games g \
@@ -897,8 +875,8 @@ impl PgStore {
         Ok(u64::try_from(deleted).unwrap_or(0))
     }
 
+    /// La présence, les messages et les réactions partent avec la partie (`ON DELETE CASCADE`, voir migrations/).
     async fn purge_games(&self) -> Result<u64, StoreError> {
-        // La présence, les messages et les réactions partent avec la partie (`ON DELETE CASCADE`, voir migrations/).
         let result =
             sqlx::query("DELETE FROM games WHERE updated_at < now() - make_interval(secs => $1)")
                 .bind(GAME_KEPT_WHEN_IDLE.as_secs_f64())
@@ -908,6 +886,8 @@ impl PgStore {
         Ok(result.rows_affected())
     }
 
+    /// Le message est d'abord cherché DANS cette partie : un joueur ne réagit qu'aux messages de sa partie. Une
+    /// réaction déjà posée par ce joueur est remplacée (`ON CONFLICT ... DO UPDATE`).
     async fn set_reaction(
         &self,
         game_id: i64,
@@ -915,7 +895,6 @@ impl PgStore {
         player: usize,
         reaction: Option<&str>,
     ) -> Result<Option<ChatMessage>, StoreError> {
-        // Le message doit appartenir à cette partie : un joueur ne réagit qu'aux messages de sa partie.
         let row = sqlx::query_as::<_, (i32, String, String)>(
             "SELECT player_id, name, body FROM chat_messages WHERE id = $1 AND game_id = $2",
         )
@@ -928,7 +907,6 @@ impl PgStore {
             return Ok(None);
         };
         match reaction {
-            // `ON CONFLICT` : une réaction existe déjà pour ce joueur, on la remplace.
             Some(reaction) => sqlx::query(
                 "INSERT INTO chat_reactions (message_id, player_id, reaction) VALUES ($1, $2, $3) \
                  ON CONFLICT (message_id, player_id) DO UPDATE SET reaction = EXCLUDED.reaction, created_at = now()",
@@ -958,27 +936,14 @@ impl PgStore {
         }))
     }
 
-    async fn touch(&self, id: i64, player: usize) -> Result<(), StoreError> {
-        sqlx::query(
-            "INSERT INTO presence (game_id, player_id, last_seen) VALUES ($1, $2, now()) \
-             ON CONFLICT (game_id, player_id) DO UPDATE SET last_seen = now()",
-        )
-        .bind(id)
-        .bind(player as i32)
-        .execute(&self.pool)
-        .await
-        .map_err(StoreError::Database)?;
-        Ok(())
-    }
-
+    /// Une requête avec une CTE qui écrit (`WITH ... INSERT`) : la mise à jour de la présence et la lecture de
+    /// celle des autres partent ensemble. La lecture ne voit pas l'écriture de la même requête (même instantané) :
+    /// le joueur noté est donc ajouté à part, avec 0 seconde.
     async fn touch_presence(
         &self,
         id: i64,
         player: usize,
     ) -> Result<HashMap<usize, f64>, StoreError> {
-        // Une requête avec une CTE qui écrit (`WITH ... INSERT`) : la mise à jour de la présence et la
-        // lecture de celle des autres partent ensemble. La lecture ne voit pas l'écriture de la même
-        // requête (même instantané) : le joueur noté est donc ajouté à part, avec 0 seconde.
         let rows = sqlx::query_as::<_, (i32, f64)>(
             "WITH touched AS ( \
                INSERT INTO presence (game_id, player_id, last_seen) VALUES ($1, $2, now()) \
@@ -1000,9 +965,9 @@ impl PgStore {
             .collect())
     }
 
+    /// Une seule requête efface les lignes de la partie et réinsère celles des autres joueurs, décalées : un
+    /// `UPDATE ... SET player_id = player_id - 1` pourrait heurter la clé primaire en cours de route.
     async fn remove_player_presence(&self, id: i64, player: usize) -> Result<(), StoreError> {
-        // Une seule requête : on efface les lignes de la partie et on réinsère celles des autres joueurs, décalées.
-        // (Un `UPDATE ... SET player_id = player_id - 1` pourrait heurter la clé primaire en cours de route.)
         sqlx::query(
             "WITH removed AS ( \
                DELETE FROM presence WHERE game_id = $1 RETURNING player_id, last_seen \

@@ -1,45 +1,17 @@
 //! Tests de l'API avec le stockage en mémoire (critères 9, 10, 11, 12, 16, 17).
 mod common;
 
-use common::{Client, act, assert_no_hidden_values, call, create, get_state, join, start, version};
+use common::{
+    Client, act, assert_no_hidden_values, call, create, current_player, get, join, memory, playing,
+    start, state, version,
+};
 use serde_json::{Value, json};
 use spacejo_api::auth::{generate_token, hash_token};
-use spacejo_api::{Endpoint, MemoryStore, Store, StoredGame};
+use spacejo_api::{ApiRequest, Endpoint, MemoryStore, Store, StoredGame, handle};
 use spacejo_core::{Action, Game, Rules};
 
-fn memory() -> (Store, MemoryStore) {
-    let memory = MemoryStore::new();
-    (Store::Memory(memory.clone()), memory)
-}
-
-/// Partie lancée à 2 joueurs, mise en place terminée. Renvoie (hôte, invité, version).
-async fn playing_game(store: &Store) -> (Client, Client, i64) {
-    let (host, _) = create(store, "Alice", None).await;
-    let (guest, _) = join(store, &host.code, "Bob").await;
-    assert_eq!(start(store, &host).await.status, 200);
-    for client in [&host, &guest] {
-        for (column, row) in [(0, 0), (0, 1)] {
-            let v = version(store, client).await;
-            let response = act(
-                store,
-                client,
-                v,
-                json!({ "type": "RevealInitial", "column": column, "row": row }),
-            )
-            .await;
-            assert_eq!(response.status, 200, "{:?}", response.body);
-        }
-    }
-    let v = version(store, &host).await;
-    (host, guest, v)
-}
-
-fn current_player(body: &Value) -> u64 {
-    body["view"]["current_player"].as_u64().unwrap()
-}
-
-// ----- Création, jonction, état -----
-
+/// Le code est accepté en minuscules. Quand rien n'a changé depuis `known_version`, la lecture est minimale :
+/// pas de vue, seulement la version et la présence des joueurs.
 #[tokio::test]
 async fn create_join_and_read_the_state() {
     let (store, _) = memory();
@@ -50,26 +22,24 @@ async fn create_join_and_read_the_state() {
     assert_eq!(response.body["version"], 1);
     assert_eq!(response.body["view"]["phase"], "Lobby");
 
-    // Le code est accepté en minuscules.
     let (guest, response) = join(&store, &host.code.to_lowercase(), "Bob").await;
     assert_eq!(guest.player_id, 1);
     assert_eq!(response.body["version"], 2);
     assert_eq!(response.body["view"]["me"], 1);
     assert_eq!(response.body["view"]["players"][1]["name"], "Bob");
 
-    // Lecture complète, puis lecture minimale quand rien n'a changé.
     let query = format!("code={}", host.code);
-    let full = get_state(&store, &query, Some(&host.token)).await;
+    let full = state(&store, &host).await;
     assert_eq!(full.status, 200);
     assert_eq!(full.body["changed"], true);
     assert_eq!(full.body["version"], 2);
-    let minimal = get_state(
+    let minimal = get(
         &store,
+        Endpoint::State,
         &format!("{query}&known_version=2"),
         Some(&host.token),
     )
     .await;
-    // Réponse minimale : pas de vue, seulement la version et la présence des joueurs.
     assert_eq!(minimal.body["changed"], false);
     assert_eq!(minimal.body["version"], 2);
     assert!(minimal.body.get("view").is_none());
@@ -78,8 +48,9 @@ async fn create_join_and_read_the_state() {
         json!([{ "player": 0, "connected": true }, { "player": 1, "connected": true }])
     );
     assert_eq!(minimal.body["waiting"], json!(null));
-    let stale = get_state(
+    let stale = get(
         &store,
+        Endpoint::State,
         &format!("{query}&known_version=1"),
         Some(&host.token),
     )
@@ -90,10 +61,10 @@ async fn create_join_and_read_the_state() {
 #[tokio::test]
 async fn bad_requests_are_refused_with_clear_errors() {
     let (store, _) = memory();
-    let bad_json = spacejo_api::handle(
+    let bad_json = handle(
         &store,
         Endpoint::Create,
-        spacejo_api::ApiRequest {
+        &ApiRequest {
             method: "POST".into(),
             body: b"{pas du json".to_vec(),
             ..Default::default()
@@ -112,10 +83,10 @@ async fn bad_requests_are_refused_with_clear_errors() {
     .await;
     assert_eq!(unknown_field.status, 400);
 
-    let wrong_method = spacejo_api::handle(
+    let wrong_method = handle(
         &store,
         Endpoint::Create,
-        spacejo_api::ApiRequest {
+        &ApiRequest {
             method: "GET".into(),
             ..Default::default()
         },
@@ -146,17 +117,19 @@ async fn bad_requests_are_refused_with_clear_errors() {
     assert_eq!(missing.body["error"]["code"], "game_not_found");
 
     let (host, _) = create(&store, "Alice", None).await;
-    let no_code = get_state(&store, "", Some(&host.token)).await;
+    let no_code = get(&store, Endpoint::State, "", Some(&host.token)).await;
     assert_eq!(no_code.status, 400);
-    let bad_version = get_state(
+    let bad_version = get(
         &store,
+        Endpoint::State,
         &format!("code={}&known_version=x", host.code),
         Some(&host.token),
     )
     .await;
     assert_eq!(bad_version.status, 400);
-    let unknown_param = get_state(
+    let unknown_param = get(
         &store,
+        Endpoint::State,
         &format!("code={}&debug=1", host.code),
         Some(&host.token),
     )
@@ -195,21 +168,20 @@ async fn joining_is_limited_to_ten_players_and_to_the_lobby() {
     assert_eq!(late.body["error"]["code"], "wrong_phase");
 }
 
-// ----- Critère 16 : réglages -----
-
+/// Critère 16 : l'état enregistré contient les 8 réglages, pas seulement ceux qui ont été choisis.
 #[tokio::test]
 async fn creating_without_rules_uses_the_official_rules_and_stores_them_all() {
     let (store, memory) = memory();
     let (host, response) = create(&store, "Alice", None).await;
     let defaults = serde_json::to_value(Rules::default()).unwrap();
     assert_eq!(response.body["view"]["rules"], defaults);
-    // L'état enregistré contient les 8 réglages, pas seulement ceux qui ont été choisis.
     let raw = memory.raw_state(&host.code).unwrap();
     assert_eq!(raw["game"]["rules"], defaults);
     assert_eq!(raw["game"]["rules"].as_object().unwrap().len(), 8);
     assert_eq!(raw["state_version"], spacejo_api::STATE_VERSION);
 }
 
+/// Critère 16 : toute valeur inconnue est refusée, et des réglages fournis doivent être complets.
 #[tokio::test]
 async fn creating_with_rules_validates_every_setting() {
     let (store, memory) = memory();
@@ -267,7 +239,6 @@ async fn creating_with_rules_validates_every_setting() {
         assert_eq!(response.status, 400);
         assert_eq!(response.body["error"]["code"], "invalid_rules");
     }
-    // Réglages incomplets : refusés (ils doivent être complets s'ils sont fournis).
     let response = call(
         &store,
         Endpoint::Create,
@@ -278,8 +249,7 @@ async fn creating_with_rules_validates_every_setting() {
     assert_eq!(response.status, 400);
 }
 
-// ----- Critère 9 : réglages figés, hôte seulement -----
-
+/// Critère 9 : réglages figés au lancement, hôte seulement (le non-hôte ne peut pas non plus lancer la partie).
 #[tokio::test]
 async fn only_the_host_changes_rules_and_only_before_the_start() {
     let (store, _) = memory();
@@ -321,7 +291,6 @@ async fn only_the_host_changes_rules_and_only_before_the_start() {
     assert_eq!(by_host.body["view"]["rules"]["penalty"], "Disabled");
     assert_eq!(by_host.body["version"], v + 1);
 
-    // Le non-hôte ne peut pas non plus lancer la partie.
     let v = version(&store, &host).await;
     let start_by_guest = call(
         &store,
@@ -345,12 +314,15 @@ async fn only_the_host_changes_rules_and_only_before_the_start() {
     assert_eq!(after_start.body["error"]["code"], "wrong_phase");
 }
 
-// ----- Critère 11 : jetons -----
-
+/// Critère 11 : jeton absent, vide, inventé, hachage d'un jeton à la place du jeton, ou jeton d'une autre
+/// partie : refusé. Le jeton d'un joueur ne permet pas non plus de jouer à la place de l'autre : le joueur
+/// dont ce n'est pas le tour est refusé, même avec son propre jeton.
 #[tokio::test]
 async fn requests_without_a_valid_token_are_refused() {
     let (store, _) = memory();
-    let (host, guest, v) = playing_game(&store).await;
+    let clients = playing(&store, &["Alice", "Bob"]).await;
+    let (host, guest) = (&clients[0], &clients[1]);
+    let v = version(&store, host).await;
     let draw = json!({ "type": "DrawFromPile" });
 
     let no_token = call(
@@ -380,7 +352,6 @@ async fn requests_without_a_valid_token_are_refused() {
     assert_eq!(wrong.status, 401);
     assert_eq!(wrong.body["error"]["code"], "invalid_token");
 
-    // Le hachage d'un jeton n'est pas un jeton.
     let hash_as_token = Client {
         token: hash_token(&host.token),
         ..host.clone()
@@ -390,53 +361,46 @@ async fn requests_without_a_valid_token_are_refused() {
         401
     );
 
-    // Un jeton d'une autre partie ne vaut rien ici.
     let (other_host, _) = create(&store, "Zoé", None).await;
     let foreign = Client {
         token: other_host.token,
         ..host.clone()
     };
     assert_eq!(act(&store, &foreign, v, draw.clone()).await.status, 401);
+    assert_eq!(state(&store, &foreign).await.status, 401);
     assert_eq!(
-        get_state(&store, &format!("code={}", host.code), Some(&foreign.token))
-            .await
-            .status,
-        401
-    );
-    assert_eq!(
-        get_state(&store, &format!("code={}", host.code), None)
-            .await
-            .status,
+        get(
+            &store,
+            Endpoint::State,
+            &format!("code={}", host.code),
+            None
+        )
+        .await
+        .status,
         401
     );
 
-    // Le jeton d'un joueur ne permet pas de jouer à la place de l'autre : avec son propre jeton,
-    // le joueur dont ce n'est pas le tour est refusé.
-    let state = get_state(&store, &format!("code={}", host.code), Some(&host.token)).await;
-    let current = current_player(&state.body);
-    let not_current = if current == host.player_id {
-        &guest
+    let current = current_player(&state(&store, host).await.body);
+    let not_current = if current as u64 == host.player_id {
+        guest
     } else {
-        &host
+        host
     };
     let refused = act(&store, not_current, v, draw.clone()).await;
     assert_eq!(refused.status, 422);
     assert_eq!(refused.body["error"]["code"], "not_your_turn");
-    assert_eq!(version(&store, &host).await, v, "rien n'a été écrit");
+    assert_eq!(version(&store, host).await, v, "rien n'a été écrit");
 }
 
-// ----- Critères 12 et 17 : versions et conflits -----
-
+/// Critères 12 et 17 : une version périmée est refusée et rien n'est écrit, pour une action comme pour les
+/// réglages (testés au salon d'une autre partie).
 #[tokio::test]
 async fn a_stale_expected_version_is_refused_and_writes_nothing() {
     let (store, memory) = memory();
-    let (host, guest, v) = playing_game(&store).await;
-    let state = get_state(&store, &format!("code={}", host.code), Some(&host.token)).await;
-    let current = if current_player(&state.body) == 0 {
-        &host
-    } else {
-        &guest
-    };
+    let clients = playing(&store, &["Alice", "Bob"]).await;
+    let host = &clients[0];
+    let v = version(&store, host).await;
+    let current = &clients[current_player(&state(&store, host).await.body)];
     let before = memory.raw_state(&host.code).unwrap();
 
     let stale = act(&store, current, v - 1, json!({ "type": "DrawFromPile" })).await;
@@ -447,9 +411,8 @@ async fn a_stale_expected_version_is_refused_and_writes_nothing() {
         before,
         "rien n'est écrit"
     );
-    assert_eq!(version(&store, &host).await, v);
+    assert_eq!(version(&store, host).await, v);
 
-    // Réglages avec une version périmée : même refus (testé au salon d'une autre partie).
     let (lobby_host, _) = create(&store, "Hôte", None).await;
     let rules = serde_json::to_value(Rules::default()).unwrap();
     let stale_rules = call(
@@ -462,36 +425,31 @@ async fn a_stale_expected_version_is_refused_and_writes_nothing() {
     assert_eq!(stale_rules.status, 409);
 }
 
+/// Critères 12 et 17.
 #[tokio::test]
 async fn a_replayed_request_is_applied_only_once() {
     let (store, _) = memory();
-    let (host, guest, v) = playing_game(&store).await;
-    let state = get_state(&store, &format!("code={}", host.code), Some(&host.token)).await;
-    let current = if current_player(&state.body) == 0 {
-        &host
-    } else {
-        &guest
-    };
+    let clients = playing(&store, &["Alice", "Bob"]).await;
+    let host = &clients[0];
+    let v = version(&store, host).await;
+    let current = &clients[current_player(&state(&store, host).await.body)];
     let draw = json!({ "type": "DrawFromPile" });
 
     let first = act(&store, current, v, draw.clone()).await;
     assert_eq!(first.status, 200);
     let replay = act(&store, current, v, draw).await;
     assert_eq!(replay.status, 409, "la même requête rejouée est refusée");
-    assert_eq!(version(&store, &host).await, v + 1);
+    assert_eq!(version(&store, host).await, v + 1);
 }
 
+/// Critères 12 et 17 : deux onglets du même joueur envoient chacun une action différente sur la même version.
 #[tokio::test]
 async fn two_actions_on_the_same_version_only_one_succeeds() {
     let (store, _) = memory();
-    let (host, guest, v) = playing_game(&store).await;
-    let state = get_state(&store, &format!("code={}", host.code), Some(&host.token)).await;
-    let current = if current_player(&state.body) == 0 {
-        &host
-    } else {
-        &guest
-    };
-    // Deux onglets du même joueur envoient chacun une action différente sur la même version.
+    let clients = playing(&store, &["Alice", "Bob"]).await;
+    let host = &clients[0];
+    let v = version(&store, host).await;
+    let current = &clients[current_player(&state(&store, host).await.body)];
     let (a, b) = tokio::join!(
         act(&store, current, v, json!({ "type": "DrawFromPile" })),
         act(&store, current, v, json!({ "type": "TakeDiscard" })),
@@ -502,8 +460,6 @@ async fn two_actions_on_the_same_version_only_one_succeeds() {
         "{statuses:?}"
     );
 }
-
-// ----- Critère 10 : aucune information cachée dans les réponses -----
 
 /// Partie lancée (mise en place terminée) avec deux jetons connus.
 fn known_game(tokens: &[String]) -> StoredGame {
@@ -519,6 +475,7 @@ fn known_game(tokens: &[String]) -> StoredGame {
     StoredGame::new(game, tokens.iter().map(|t| hash_token(t)).collect())
 }
 
+/// Critère 10 : la vue d'un joueur ne dépend pas des cartes cachées des autres.
 #[tokio::test]
 async fn responses_do_not_change_when_only_a_hidden_card_changes() {
     let tokens = vec![generate_token().unwrap(), generate_token().unwrap()];
@@ -533,7 +490,7 @@ async fn responses_do_not_change_when_only_a_hidden_card_changes() {
         let memory = MemoryStore::new();
         memory.put_raw("K7MPQX", stored.encode().unwrap()).unwrap();
         let store = Store::Memory(memory);
-        let response = get_state(&store, "code=K7MPQX", Some(&tokens[0])).await;
+        let response = get(&store, Endpoint::State, "code=K7MPQX", Some(&tokens[0])).await;
         assert_eq!(response.status, 200);
         bodies.push(serde_json::to_string(&response.body).unwrap());
     }
@@ -543,6 +500,8 @@ async fn responses_do_not_change_when_only_a_hidden_card_changes() {
     );
 }
 
+/// Critère 10 : après création, jonction, mise en place et quelques coups, aucune réponse ne contient de
+/// valeur cachée ni de hachage de jeton, et l'état stocké contient les hachages mais jamais les jetons.
 #[tokio::test]
 async fn no_response_contains_a_hidden_value_or_a_token_hash() {
     let (store, memory) = memory();
@@ -574,21 +533,20 @@ async fn no_response_contains_a_hidden_value_or_a_token_hash() {
             .await,
         );
     }
-    // Quelques coups.
     for _ in 0..6 {
-        let state = get_state(&store, &format!("code={}", host.code), Some(&host.token)).await;
-        let current = if current_player(&state.body) == 0 {
+        let polled = state(&store, &host).await;
+        let current = if current_player(&polled.body) == 0 {
             &host
         } else {
             &guest
         };
-        let v = state.body["version"].as_i64().unwrap();
+        let v = polled.body["version"].as_i64().unwrap();
         responses.push(act(&store, current, v, json!({ "type": "DrawFromPile" })).await);
-        let state = get_state(&store, &format!("code={}", host.code), Some(&current.token)).await;
-        responses.push(state.clone());
-        let grid = &state.body["view"]["players"][current.player_id as usize]["grid"];
+        let held = state(&store, current).await;
+        responses.push(held.clone());
+        let grid = &held.body["view"]["players"][current.player_id as usize]["grid"];
         let (column, row) = first_hidden_in_view(grid);
-        let v = state.body["version"].as_i64().unwrap();
+        let v = held.body["version"].as_i64().unwrap();
         responses.push(
             act(
                 &store,
@@ -600,14 +558,12 @@ async fn no_response_contains_a_hidden_value_or_a_token_hash() {
         );
     }
     for client in [&host, &guest] {
-        responses
-            .push(get_state(&store, &format!("code={}", host.code), Some(&client.token)).await);
+        responses.push(state(&store, client).await);
     }
 
     let raw = memory.raw_state(&host.code).unwrap();
     let hashes = common::stored_hashes(&raw);
     assert_eq!(hashes.len(), 2);
-    // L'état stocké contient les hachages mais jamais les jetons eux-mêmes.
     let raw_text = raw.to_string();
     assert!(!raw_text.contains(&host.token) && !raw_text.contains(&guest.token));
 
