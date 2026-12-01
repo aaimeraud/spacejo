@@ -43,9 +43,22 @@ et mêmes actions donnent la même partie.
 | `rules.rs` | `Rules` (réglages de partie), ses enums, valeurs par défaut officielles, bornes de `end_score` |
 | `scoring.rs` | `finisher_round_score` : pénalité du finisseur selon `Rules` |
 | `grid.rs` | grille 3 × 4, colonnes retirées, retrait des colonnes identiques |
-| `game.rs` | `Game` (état complet), `Phase`, `Action`, `apply`, salon (`new`, `join`, `update_rules`, `start`) |
+| `game.rs` | `Game` (état complet), `Phase`, `Action`, `apply`, salon (`new`, `join`, `update_rules`, `start`), garde de l'hôte (`require_host`), joueurs attendus (`awaited_players`) |
 | `view.rs` | `view_for` : vue filtrée d'un joueur (aucune valeur de carte cachée) |
 | `error.rs` | `GameError` : code stable + message en français |
+
+Deux invariants valent pour tout le core :
+
+- **Tout vérifier avant de modifier** : chaque opération contrôle joueur, phase et position avant de changer quoi
+  que ce soit. Une opération refusée laisse donc la partie intacte, et l'API peut renvoyer l'erreur sans rien
+  sauvegarder. (Exception : `skip_absent` pendant la mise en place retourne les cartes une à une ; l'API
+  l'essaie sur une copie.)
+- **Aucune carte perdue** : pendant une manche, pioche + défausse + carte en main + grilles font toujours le
+  paquet complet (150 cartes), ou, avec le paquet réduit, 40 cartes par joueur encore en jeu (le paquet est
+  refait à chaque manche). Le test `tests/random_play.rs` le vérifie sur des parties tirées au hasard.
+
+Le générateur (`rng.rs`) n'affiche jamais son état, même en débogage : le connaître permettrait de prédire les
+tirages.
 
 ### Phases d'une partie
 

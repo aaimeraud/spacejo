@@ -23,7 +23,7 @@ pub enum GameError {
     MustSwapDiscard,
     EmptyDiscard,
     EmptyPile,
-    /// Le joueur a été éliminé (trop de tours manqués) : il ne peut plus jouer.
+    /// Le joueur a été éliminé (trop de tours manqués, ou abandon) : il ne peut plus jouer.
     Eliminated,
     /// L'hôte ne peut pas se retirer lui-même du salon (il peut le quitter).
     CannotKickHost,
@@ -31,7 +31,7 @@ pub enum GameError {
     LastPlayer,
     /// Fin de manche : l'hôte ne peut pas lancer la manche suivante tant qu'aucun autre joueur n'a voté.
     NotEnoughVotes,
-    /// Plus de joueurs que le paquet ne peut en servir (impossible avec 4 joueurs maximum).
+    /// Plus de joueurs que le paquet ne peut en servir (impossible avec `MAX_PLAYERS` joueurs au plus).
     NotEnoughCards,
 }
 

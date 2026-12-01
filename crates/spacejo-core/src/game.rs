@@ -49,6 +49,21 @@ pub struct Player {
     pub abandoned: bool,
 }
 
+impl Player {
+    /// Nouveau joueur, sans cartes ni points. `name` doit déjà être vérifié par `clean_name`.
+    fn new(name: String) -> Player {
+        Player {
+            name,
+            grid: Grid::default(),
+            total_score: 0,
+            initial_reveals: 0,
+            missed_turns: 0,
+            eliminated: false,
+            abandoned: false,
+        }
+    }
+}
+
 /// Résultat d'un tour passé pour cause d'absence.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SkipOutcome {
@@ -102,11 +117,24 @@ pub enum Phase {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", deny_unknown_fields)]
 pub enum Action {
-    RevealInitial { column: usize, row: usize },
+    RevealInitial {
+        column: usize,
+        row: usize,
+    },
     DrawFromPile,
     TakeDiscard,
-    SwapHeld { column: usize, row: usize },
-    DiscardHeldAndReveal { column: usize, row: usize },
+    /// Échange la carte en main avec une carte de la grille. La carte remplacée part face visible sur
+    /// la défausse, même si elle était cachée : sa valeur devient publique.
+    SwapHeld {
+        column: usize,
+        row: usize,
+    },
+    /// Défausse la carte piochée et retourne une carte cachée. Interdit avec une carte prise sur la
+    /// défausse (règle : elle doit être échangée).
+    DiscardHeldAndReveal {
+        column: usize,
+        row: usize,
+    },
     NextRound,
 }
 
@@ -175,18 +203,9 @@ impl Game {
     /// l'API la tire de l'entropie du système).
     pub fn new(host_name: &str, rules: Rules, seed: u64) -> Result<Game, GameError> {
         rules.validate()?;
-        let host = Player {
-            name: clean_name(host_name)?,
-            grid: Grid::default(),
-            total_score: 0,
-            initial_reveals: 0,
-            missed_turns: 0,
-            eliminated: false,
-            abandoned: false,
-        };
         Ok(Game {
             rules,
-            players: vec![host],
+            players: vec![Player::new(clean_name(host_name)?)],
             phase: Phase::Lobby,
             draw_pile: Vec::new(),
             discard: Vec::new(),
@@ -209,27 +228,25 @@ impl Game {
             return Err(GameError::GameFull);
         }
         let name = clean_name(name)?;
-        self.players.push(Player {
-            name,
-            grid: Grid::default(),
-            total_score: 0,
-            initial_reveals: 0,
-            missed_turns: 0,
-            eliminated: false,
-            abandoned: false,
-        });
+        self.players.push(Player::new(name));
         Ok(self.players.len() - 1)
     }
 
-    /// Remplace les réglages (hôte seulement, au salon seulement).
-    pub fn update_rules(&mut self, by: PlayerId, rules: Rules) -> Result<(), GameError> {
+    /// Vérifie que `by` est l'hôte et que la partie est dans la phase `phase`.
+    pub fn require_host(&self, by: PlayerId, phase: Phase) -> Result<(), GameError> {
         self.check_player(by)?;
         if by != HOST {
             return Err(GameError::NotHost);
         }
-        if self.phase != Phase::Lobby {
+        if self.phase != phase {
             return Err(GameError::WrongPhase);
         }
+        Ok(())
+    }
+
+    /// Remplace les réglages (hôte seulement, au salon seulement).
+    pub fn update_rules(&mut self, by: PlayerId, rules: Rules) -> Result<(), GameError> {
+        self.require_host(by, Phase::Lobby)?;
         rules.validate()?;
         self.rules = rules;
         Ok(())
@@ -237,27 +254,20 @@ impl Game {
 
     /// Lance la partie (hôte seulement) : distribue la première manche.
     pub fn start(&mut self, by: PlayerId) -> Result<(), GameError> {
-        self.check_player(by)?;
-        if by != HOST {
-            return Err(GameError::NotHost);
-        }
-        if self.phase != Phase::Lobby {
-            return Err(GameError::WrongPhase);
-        }
+        self.require_host(by, Phase::Lobby)?;
         if self.players.len() < MIN_PLAYERS {
             return Err(GameError::NotEnoughPlayers);
         }
         self.start_round()
     }
 
-    /// Applique une action de jeu.
+    /// Applique une action de jeu. Un joueur qui joue est présent : ses tours manqués sont remis à zéro.
     pub fn apply(&mut self, player: PlayerId, action: Action) -> Result<(), GameError> {
         self.check_player(player)?;
         if self.players[player].eliminated {
             return Err(GameError::Eliminated);
         }
         self.apply_action(player, action)?;
-        // Le joueur est là et vient de jouer : ses tours manqués ne comptent plus.
         self.players[player].missed_turns = 0;
         Ok(())
     }
@@ -280,13 +290,7 @@ impl Game {
     /// L'hôte retire un joueur du salon (même effet que si ce joueur quittait le salon). L'hôte ne peut pas se
     /// retirer lui-même : pour partir, il quitte le salon.
     pub fn kick(&mut self, by: PlayerId, player: PlayerId) -> Result<(), GameError> {
-        self.check_player(by)?;
-        if by != HOST {
-            return Err(GameError::NotHost);
-        }
-        if self.phase != Phase::Lobby {
-            return Err(GameError::WrongPhase);
-        }
+        self.require_host(by, Phase::Lobby)?;
         self.check_player(player)?;
         if player == HOST {
             return Err(GameError::CannotKickHost);
@@ -306,30 +310,25 @@ impl Game {
             return Err(GameError::Eliminated);
         }
         self.players[player].abandoned = true;
-        // Pendant son tour : la carte en main retourne sur la défausse (aucune carte ne disparaît).
-        let turn = match &mut self.phase {
-            Phase::Playing(turn) if turn.current == player => {
-                if let Some(held) = turn.held.take() {
-                    self.discard.push(held.value);
-                }
-                Some(*turn)
-            }
+        let turn = match self.phase {
+            Phase::Playing(turn) if turn.current == player => Some(self.discard_held(turn)),
             _ => None,
         };
         self.eliminate(player);
-        if let Some(turn) = turn
-            && self.phase != Phase::GameOver
-        {
-            self.pass_turn(turn);
+        if let Some(turn) = turn {
+            self.pass_turn_unless_over(turn);
         }
         Ok(())
     }
 
     /// Passe le tour d'un joueur absent (décidé par l'API, qui seule connaît l'heure).
-    /// - Pendant la mise en place : ses cartes restantes à retourner le sont à sa place.
+    /// - Pendant la mise en place : ses cartes restantes à retourner le sont à sa place (une grille
+    ///   sans carte cachée, cas extrême, compte comme une mise en place faite).
     /// - Pendant la manche : une carte qu'il tenait va sur la défausse, puis le tour passe.
     ///
     /// Au `MAX_MISSED_TURNS`-ième tour manqué d'affilée, il est éliminé (ASSUMPTIONS.md, n° 18 à 21).
+    /// Pendant la mise en place, il l'est AVANT de retourner quoi que ce soit, pour ne jamais être
+    /// désigné pour commencer la manche.
     pub fn skip_absent(&mut self, player: PlayerId) -> Result<SkipOutcome, GameError> {
         self.check_player(player)?;
         if self.players[player].eliminated {
@@ -340,8 +339,6 @@ impl Game {
                 if self.players[player].initial_reveals >= INITIAL_REVEALS {
                     return Err(GameError::InitialRevealsDone);
                 }
-                // Tour manqué de trop : il est éliminé AVANT de retourner quoi que ce soit, pour ne
-                // jamais être désigné pour commencer la manche.
                 if self.players[player].missed_turns + 1 >= MAX_MISSED_TURNS {
                     return Ok(self.count_missed_turn(player));
                 }
@@ -351,19 +348,13 @@ impl Game {
                     };
                     self.reveal_initial(player, column, row)?;
                 }
-                // Une grille sans carte cachée (cas extrême) : on considère la mise en place faite.
                 self.players[player].initial_reveals = INITIAL_REVEALS;
                 Ok(self.count_missed_turn(player))
             }
             Phase::Playing(turn) if turn.current == player => {
-                let mut turn = *turn;
-                if let Some(held) = turn.held.take() {
-                    self.discard.push(held.value);
-                }
+                let turn = self.discard_held(*turn);
                 let outcome = self.count_missed_turn(player);
-                if self.phase != Phase::GameOver {
-                    self.pass_turn(turn);
-                }
+                self.pass_turn_unless_over(turn);
                 Ok(outcome)
             }
             Phase::Playing(_) => Err(GameError::NotYourTurn),
@@ -409,7 +400,6 @@ impl Game {
             }
             return Ok(());
         }
-        // On vérifie tout AVANT de changer l'état : un refus ne modifie rien.
         if !self.can_start_next_round() {
             return Err(GameError::NotEnoughVotes);
         }
@@ -430,41 +420,31 @@ impl Game {
             .collect()
     }
 
+    /// Joueurs dont la partie attend une action en ce moment, dans l'ordre d'arrivée : le joueur
+    /// courant pendant la manche ; pendant la mise en place (sans ordre de tour), chaque joueur en jeu
+    /// qui n'a pas encore retourné ses `INITIAL_REVEALS` cartes. Vide dans les autres phases.
+    pub fn awaited_players(&self) -> Vec<PlayerId> {
+        match &self.phase {
+            Phase::Playing(turn) => vec![turn.current],
+            Phase::InitialReveal => self
+                .active_players()
+                .into_iter()
+                .filter(|&p| self.players[p].initial_reveals < INITIAL_REVEALS)
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
     fn apply_action(&mut self, player: PlayerId, action: Action) -> Result<(), GameError> {
         match action {
             Action::RevealInitial { column, row } => self.reveal_initial(player, column, row),
             Action::NextRound => self.next_round(player),
-            Action::DrawFromPile => {
-                let mut turn = self.turn_of(player)?;
-                if turn.held.is_some() {
-                    return Err(GameError::AlreadyHolding);
-                }
-                let value = self.draw_pile.pop().ok_or(GameError::EmptyPile)?;
-                turn.held = Some(Held {
-                    value,
-                    source: HeldSource::Pile,
-                });
-                self.phase = Phase::Playing(turn);
-                Ok(())
-            }
-            Action::TakeDiscard => {
-                let mut turn = self.turn_of(player)?;
-                if turn.held.is_some() {
-                    return Err(GameError::AlreadyHolding);
-                }
-                let value = self.discard.pop().ok_or(GameError::EmptyDiscard)?;
-                turn.held = Some(Held {
-                    value,
-                    source: HeldSource::Discard,
-                });
-                self.phase = Phase::Playing(turn);
-                Ok(())
-            }
+            Action::DrawFromPile => self.take_card(player, HeldSource::Pile),
+            Action::TakeDiscard => self.take_card(player, HeldSource::Discard),
             Action::SwapHeld { column, row } => {
                 let turn = self.turn_of(player)?;
                 let held = turn.held.ok_or(GameError::NothingHeld)?;
                 let cell = self.players[player].grid.cell_mut(column, row)?;
-                // La carte remplacée part face visible sur la défausse, même si elle était cachée.
                 let replaced = cell.value;
                 cell.value = held.value;
                 cell.face_up = true;
@@ -474,7 +454,6 @@ impl Game {
             Action::DiscardHeldAndReveal { column, row } => {
                 let turn = self.turn_of(player)?;
                 let held = turn.held.ok_or(GameError::NothingHeld)?;
-                // Règle : une carte prise sur la défausse doit être échangée.
                 if held.source == HeldSource::Discard {
                     return Err(GameError::MustSwapDiscard);
                 }
@@ -509,18 +488,15 @@ impl Game {
     }
 
     /// Toutes les actions légales d'un joueur dans l'état actuel (utile aux tests et pour
-    /// guider l'interface).
+    /// guider l'interface). En fin de manche : voter, si ce n'est pas déjà fait ; lancer la manche,
+    /// pour celui qui décide, dès qu'assez de joueurs ont voté.
     pub fn legal_actions(&self, player: PlayerId) -> Vec<Action> {
         if player >= self.players.len() || self.players[player].eliminated {
             return Vec::new();
         }
         let grid = &self.players[player].grid;
         let positions = grid.positions();
-        let hidden: Vec<(usize, usize)> = positions
-            .iter()
-            .copied()
-            .filter(|&(c, r)| matches!(grid.cell(c, r), Ok(cell) if !cell.face_up))
-            .collect();
+        let hidden = grid.hidden_positions();
         match &self.phase {
             Phase::InitialReveal if self.players[player].initial_reveals < INITIAL_REVEALS => {
                 hidden
@@ -528,8 +504,6 @@ impl Game {
                     .map(|(column, row)| Action::RevealInitial { column, row })
                     .collect()
             }
-            // Fin de manche : voter, si ce n'est pas déjà fait ; lancer, pour celui qui décide, dès qu'un autre
-            // joueur a voté.
             Phase::RoundOver => {
                 let can = if self.next_round_decider() == Some(player) {
                     self.can_start_next_round()
@@ -572,8 +546,6 @@ impl Game {
         }
     }
 
-    // ----- Fonctions internes -----
-
     fn check_player(&self, player: PlayerId) -> Result<(), GameError> {
         if player < self.players.len() {
             Ok(())
@@ -591,8 +563,28 @@ impl Game {
         }
     }
 
-    /// Distribue une nouvelle manche : paquet complet mélangé, 12 cartes par joueur,
-    /// une carte sur la défausse, le reste en pioche.
+    /// Le joueur prend en main la carte du dessus de la pioche ou de la défausse.
+    fn take_card(&mut self, player: PlayerId, source: HeldSource) -> Result<(), GameError> {
+        let mut turn = self.turn_of(player)?;
+        if turn.held.is_some() {
+            return Err(GameError::AlreadyHolding);
+        }
+        let (stack, empty) = match source {
+            HeldSource::Pile => (&mut self.draw_pile, GameError::EmptyPile),
+            HeldSource::Discard => (&mut self.discard, GameError::EmptyDiscard),
+        };
+        let value = stack.pop().ok_or(empty)?;
+        turn.held = Some(Held { value, source });
+        self.phase = Phase::Playing(turn);
+        Ok(())
+    }
+
+    /// Distribue une nouvelle manche : paquet complet mélangé, 12 cartes par joueur en jeu (un joueur
+    /// éliminé ne reçoit plus de cartes), une carte sur la défausse, le reste en pioche.
+    ///
+    /// Pioche réduite (réglage `deck`) : on ne garde que le début du paquet mélangé, soit un tirage au
+    /// hasard de `REDUCED_DECK_CARDS_PER_PLAYER` cartes par joueur (au plus le paquet entier). Il en
+    /// reste toujours assez pour distribuer, puisque 40 > 12 + 1.
     fn start_round(&mut self) -> Result<(), GameError> {
         let active = self.active_players().len();
         let needed = active * CARDS_PER_PLAYER + 1;
@@ -601,19 +593,15 @@ impl Game {
         }
         let mut deck = full_deck();
         self.rng.shuffle(&mut deck);
-        // Pioche réduite (réglage `deck`) : on ne garde que le début du paquet mélangé, soit un tirage au hasard
-        // de 40 cartes par joueur (au plus le paquet entier). Il en reste toujours assez : 40 > 12 + 1.
         if self.rules.deck == DeckSize::Reduced {
             deck.truncate((active * REDUCED_DECK_CARDS_PER_PLAYER).clamp(needed, DECK_SIZE));
         }
         for player in &mut self.players {
             player.initial_reveals = 0;
             if player.eliminated {
-                // Un joueur éliminé ne reçoit plus de cartes.
                 player.grid = Grid::default();
                 continue;
             }
-            // `split_off` coupe le paquet : les 12 dernières cartes partent dans la grille.
             let hand = deck.split_off(deck.len() - CARDS_PER_PLAYER);
             player.grid = Grid::from_cards(hand);
         }
@@ -625,6 +613,8 @@ impl Game {
         Ok(())
     }
 
+    /// Retourne une carte de mise en place. La règle de la colonne identique s'applique dès que
+    /// 3 cartes identiques sont visibles : on la vérifie aussi ici, par sécurité.
     fn reveal_initial(
         &mut self,
         player: PlayerId,
@@ -643,7 +633,6 @@ impl Game {
         }
         cell.face_up = true;
         self.players[player].initial_reveals += 1;
-        // Par sécurité (la règle s'applique dès que 3 cartes identiques sont visibles).
         let removed = self.players[player].grid.remove_identical_columns();
         self.discard.extend(removed);
 
@@ -651,16 +640,12 @@ impl Game {
         Ok(())
     }
 
-    /// Quand tous les joueurs en jeu ont retourné leurs 2 cartes, la manche commence.
+    /// Quand tous les joueurs en jeu ont retourné leurs 2 cartes, la manche commence. Le joueur
+    /// désigné à la fin de la manche précédente commence, sauf s'il a été éliminé entre-temps.
+    /// N'est appelée que pendant la mise en place.
     fn finish_initial_reveal_if_done(&mut self) {
-        let everyone_done = self
-            .players
-            .iter()
-            .filter(|p| !p.eliminated)
-            .all(|p| p.initial_reveals >= INITIAL_REVEALS);
-        if everyone_done {
+        if self.awaited_players().is_empty() {
             let starter = match self.next_starter {
-                // Un joueur désigné entre-temps éliminé ne commence pas.
                 Some(p) if !self.players[p].eliminated => p,
                 _ => self.highest_visible_sum_player(),
             };
@@ -674,27 +659,24 @@ impl Game {
     }
 
     /// Règle de la première manche : la plus grande somme de cartes visibles commence ;
-    /// égalité départagée par `first_player_tie`.
+    /// égalité départagée par `first_player_tie` (les ex æquo sont rangés dans l'ordre d'arrivée).
     fn highest_visible_sum_player(&mut self) -> PlayerId {
         let active = self.active_players();
         let sum = |p: PlayerId| self.players[p].grid.visible_sum();
         let best = active.iter().map(|&p| sum(p)).max().unwrap_or(0);
-        // Les ex æquo, dans l'ordre d'arrivée.
         let tied: Vec<PlayerId> = active.into_iter().filter(|&p| sum(p) == best).collect();
         match self.rules.first_player_tie {
-            FirstPlayerTie::JoinOrder => tied.first().copied().unwrap_or(HOST),
-            FirstPlayerTie::Random => {
-                if tied.len() <= 1 {
-                    tied.first().copied().unwrap_or(HOST)
-                } else {
-                    tied[self.rng.below(tied.len())]
-                }
-            }
+            FirstPlayerTie::Random if tied.len() > 1 => tied[self.rng.below(tied.len())],
+            _ => tied.first().copied().unwrap_or(HOST),
         }
     }
 
     /// Fin d'un coup (échange, ou défausse + retournement) : colonnes identiques, finisseur,
     /// pioche épuisée, puis passage au joueur suivant ou fin de manche.
+    ///
+    /// Le premier joueur dont toutes les cartes sont visibles devient le finisseur. Pioche épuisée
+    /// (réglage `empty_pile`) : avec une seule carte sur la défausse, il n'y a rien à remélanger, et la
+    /// manche se termine comme pour `EndRound` (ASSUMPTIONS.md).
     fn end_move(&mut self, mut turn: Turn) -> Result<(), GameError> {
         let player = turn.current;
         turn.held = None;
@@ -702,13 +684,10 @@ impl Game {
         let removed = self.players[player].grid.remove_identical_columns();
         self.discard.extend(removed);
 
-        // Le premier joueur dont toutes les cartes sont visibles termine la manche.
         if turn.finisher.is_none() && self.players[player].grid.hidden_count() == 0 {
             turn.finisher = Some(player);
         }
 
-        // Pioche épuisée (réglage `empty_pile`). Avec une seule carte sur la défausse, il n'y a
-        // rien à remélanger : la manche se termine comme pour `EndRound` (ASSUMPTIONS.md).
         if self.draw_pile.is_empty() {
             let can_reshuffle =
                 self.rules.empty_pile == EmptyPile::ReshuffleDiscard && self.discard.len() >= 2;
@@ -735,24 +714,38 @@ impl Game {
 
     /// Donne le tour au joueur suivant, ou termine la manche si le tour revient au finisseur
     /// (tous les autres joueurs en jeu ont alors joué leur dernier tour).
+    ///
+    /// Le finisseur peut avoir été éliminé entre-temps : on regarde donc s'il est atteint OU dépassé en
+    /// allant de `player` à `next`. `dist(q)` compte les pas de `player` à `q` dans l'ordre du tour
+    /// (de 1 pour le voisin à `n` pour `player` lui-même).
     fn pass_turn(&mut self, mut turn: Turn) {
         let player = turn.current;
         let next = self.next_active(player);
-        // Le finisseur est-il atteint (ou dépassé) en allant de `player` à `next` ?
         let n = self.players.len();
-        let reaches_finisher = turn.finisher.is_some_and(|f| {
-            (1..=n)
-                .map(|step| (player + step) % n)
-                .take_while(|&p| p != next)
-                .chain(std::iter::once(next))
-                .any(|p| p == f)
-        });
+        let dist = |q: PlayerId| (q + n - player - 1) % n + 1;
+        let reaches_finisher = turn.finisher.is_some_and(|f| dist(f) <= dist(next));
         if reaches_finisher {
             self.end_round(turn.finisher);
         } else {
             turn.held = None;
             turn.current = next;
             self.phase = Phase::Playing(turn);
+        }
+    }
+
+    /// Le joueur courant quitte son tour sans jouer : la carte qu'il tenait va sur la défausse (aucune
+    /// carte ne disparaît). Renvoie le tour, sans carte en main.
+    fn discard_held(&mut self, mut turn: Turn) -> Turn {
+        if let Some(held) = turn.held.take() {
+            self.discard.push(held.value);
+        }
+        turn
+    }
+
+    /// Passe le tour, sauf si la partie vient de se terminer (dernier joueur en jeu).
+    fn pass_turn_unless_over(&mut self, turn: Turn) {
+        if self.phase != Phase::GameOver {
+            self.pass_turn(turn);
         }
     }
 
@@ -775,7 +768,6 @@ impl Game {
         self.players[player].eliminated = true;
         let active = self.active_players();
         if active.len() <= 1 {
-            // Dernier joueur en jeu : il gagne.
             self.winners = active;
             self.phase = Phase::GameOver;
         } else if self.phase == Phase::InitialReveal {
@@ -794,16 +786,19 @@ impl Game {
 
     /// Termine la manche : tout est retourné, les scores sont comptés, puis on décide de la
     /// suite (manche suivante ou fin de partie).
+    ///
+    /// - Les cartes devenant visibles, la règle de la colonne identique s'applique aussi à ce moment
+    ///   (lecture littérale de docs/RULES.md, voir ASSUMPTIONS.md).
+    /// - Les joueurs éliminés ne sont plus comptés (ni pour eux, ni pour la pénalité des autres).
+    /// - La partie se termine quand un joueur atteint ou dépasse `end_score` ; une égalité sur le total
+    ///   le plus bas se règle selon `end_tie` (`ExtraRound` : on rejoue une manche).
     fn end_round(&mut self, finisher: Option<PlayerId>) {
         for player in &mut self.players {
             player.grid.reveal_all();
-            // Les cartes sont maintenant visibles : la règle de la colonne identique s'applique
-            // aussi à ce moment (lecture littérale de docs/RULES.md, voir ASSUMPTIONS.md).
             let removed = player.grid.remove_identical_columns();
             self.discard.extend(removed);
         }
 
-        // Les joueurs éliminés ne sont plus comptés (ni pour eux, ni pour la pénalité des autres).
         let active = self.active_players();
         let raws: Vec<(PlayerId, i32)> = active
             .iter()
@@ -837,7 +832,6 @@ impl Game {
             scores,
         });
 
-        // Fin de partie : un joueur atteint ou dépasse `end_score`.
         let total = |p: PlayerId| self.players[p].total_score;
         let reached = active.iter().any(|&p| total(p) >= self.rules.end_score);
         if reached {
@@ -852,21 +846,20 @@ impl Game {
                 self.phase = Phase::GameOver;
                 return;
             }
-            // `ExtraRound` : égalité sur le total le plus bas, on rejoue une manche.
         }
         self.phase = Phase::RoundOver;
     }
 
-    /// Joueur qui commencera la manche suivante (réglage `next_round_starter`).
+    /// Joueur qui commencera la manche suivante (réglage `next_round_starter`). `None` : on revient à
+    /// la règle de la première manche (cas de `Finisher` sans finisseur, pioche épuisée).
+    /// `RoundWinner` : `min_by_key` garde le PREMIER minimum, donc une égalité suit l'ordre d'arrivée.
     fn choose_next_starter(
         &self,
         finisher: Option<PlayerId>,
         scores: &[PlayerRoundScore],
     ) -> Option<PlayerId> {
         match self.rules.next_round_starter {
-            // Sans finisseur (pioche épuisée), on revient à la règle de la première manche.
             NextRoundStarter::Finisher => finisher.filter(|&f| !self.players[f].eliminated),
-            // `min_by_key` garde le PREMIER minimum : en cas d'égalité, l'ordre d'arrivée.
             NextRoundStarter::RoundWinner => {
                 scores.iter().min_by_key(|s| s.score).map(|s| s.player)
             }

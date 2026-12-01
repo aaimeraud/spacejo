@@ -47,7 +47,8 @@ pub struct PlayerView {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct HeldView {
     pub source: HeldSource,
-    /// `None` pour les autres joueurs quand la carte vient de la pioche.
+    /// `None` pour les autres joueurs quand la carte vient de la pioche : elle n'est connue que de celui
+    /// qui l'a en main, alors qu'une carte prise sur la défausse était déjà visible de tous.
     pub value: Option<CardValue>,
 }
 
@@ -85,7 +86,8 @@ pub struct GameView {
 }
 
 /// Construit la vue de `me`. N'emprunte la partie qu'en lecture (`&Game`) : la vue est une
-/// copie filtrée, elle ne peut pas modifier la partie.
+/// copie filtrée, elle ne peut pas modifier la partie. LE filtre : une carte face cachée devient
+/// `PublicSlot::Hidden` et perd sa valeur.
 pub fn view_for(game: &Game, me: PlayerId) -> GameView {
     let players = game
         .players
@@ -109,7 +111,6 @@ pub fn view_for(game: &Game, me: PlayerId) -> GameView {
                         slots: cells
                             .iter()
                             .map(|cell| {
-                                // LE filtre : une carte cachée perd sa valeur.
                                 if cell.face_up {
                                     PublicSlot::Visible { value: cell.value }
                                 } else {
@@ -130,8 +131,6 @@ pub fn view_for(game: &Game, me: PlayerId) -> GameView {
         Phase::GameOver => (PhaseName::GameOver, None, None, None),
         Phase::Playing(turn) => {
             let held = turn.held.map(|held| {
-                // Une carte piochée n'est connue que de celui qui l'a en main ; une carte prise
-                // sur la défausse était déjà visible de tous.
                 let visible = held.source == HeldSource::Discard || turn.current == me;
                 HeldView {
                     source: held.source,

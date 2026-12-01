@@ -17,11 +17,12 @@ fn fixture() -> Game {
     game
 }
 
+/// Le joueur 0 retourne sa dernière carte et termine ; les joueurs 1 et 2 jouent leur dernier
+/// tour, puis tout est retourné et compté. Seul le plus bas, le finisseur n'est pas doublé.
 #[test]
 fn the_others_play_one_last_turn_then_everything_is_counted() {
     let mut game = fixture();
 
-    // Le joueur 0 retourne sa dernière carte : il termine la manche.
     game.apply(0, Action::DrawFromPile).unwrap();
     game.apply(0, Action::DiscardHeldAndReveal { column: 3, row: 2 })
         .unwrap();
@@ -34,20 +35,16 @@ fn the_others_play_one_last_turn_then_everything_is_counted() {
         })
     );
 
-    // Dernier tour du joueur 1.
     common::play_simple_turn(&mut game);
     assert_eq!(common::current(&game), 2);
 
-    // Dernier tour du joueur 2 : la manche se termine, le joueur 0 ne rejoue pas.
     common::play_simple_turn(&mut game);
     assert_eq!(game.phase, Phase::RoundOver);
 
-    // Toutes les cartes restantes sont retournées.
     for player in &game.players {
         assert_eq!(player.grid.hidden_count(), 0);
     }
 
-    // Score de manche = somme des cartes restantes (le finisseur est seul le plus bas : pas doublé).
     let round = &game.rounds[0];
     assert_eq!(round.round, 1);
     assert_eq!(round.finisher, Some(0));
@@ -60,10 +57,10 @@ fn the_others_play_one_last_turn_then_everything_is_counted() {
     assert_eq!(totals, vec![5, 72, 36]);
 }
 
+/// Le joueur 2 a une grille très basse : le finisseur (5) est battu.
 #[test]
 fn the_finisher_is_doubled_when_not_strictly_lowest() {
     let mut game = fixture();
-    // Le joueur 2 a une grille très basse : le finisseur (5) est battu.
     game.players[2].grid = hidden_grid(&[[0, 0, -2], [0, 0, -1], [0, 0, 0], [-1, 0, 0]]);
     game.apply(0, Action::DrawFromPile).unwrap();
     game.apply(0, Action::DiscardHeldAndReveal { column: 3, row: 2 })
@@ -78,6 +75,7 @@ fn the_finisher_is_doubled_when_not_strictly_lowest() {
     assert_eq!(game.players[0].total_score, 10);
 }
 
+/// Les totaux sont conservés d'une manche à l'autre.
 #[test]
 fn next_round_deals_a_fresh_full_deck() {
     let mut game = fixture();
@@ -95,6 +93,21 @@ fn next_round_deals_a_fresh_full_deck() {
         assert_eq!(player.grid.hidden_count(), 12);
         assert_eq!(player.initial_reveals, 0);
     }
-    // Les totaux sont conservés.
     assert_eq!(game.players[1].total_score, 72);
+}
+
+/// Le finisseur peut quitter la partie pendant le dernier tour des autres : la manche se termine
+/// quand le tour dépasse sa place, même s'il n'est plus là pour la reprendre.
+#[test]
+fn the_round_ends_when_the_turn_passes_an_eliminated_finisher() {
+    let mut game = fixture();
+    game.apply(0, Action::DrawFromPile).unwrap();
+    game.apply(0, Action::DiscardHeldAndReveal { column: 3, row: 2 })
+        .unwrap();
+    game.abandon(0).unwrap();
+    common::play_simple_turn(&mut game);
+    assert_eq!(common::current(&game), 2);
+    common::play_simple_turn(&mut game);
+    assert_eq!(game.phase, Phase::RoundOver);
+    assert_eq!(game.rounds[0].finisher, Some(0));
 }

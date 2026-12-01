@@ -2,6 +2,10 @@
 //!
 //! Chaque règle que la notice officielle ne précise pas est un réglage ici, jamais une valeur
 //! en dur ailleurs. Les valeurs par défaut sont les règles officielles (docs/RULES.md).
+//!
+//! Les enums de réglages n'ont que des variantes sans données : serde les écrit en JSON sous forme de
+//! chaîne (`"DoubleUnlessStrictlyLowest"`…) et refuse toute chaîne inconnue.
+//! Enums : <https://doc.rust-lang.org/stable/book/ch06-01-defining-an-enum.html>
 
 use serde::{Deserialize, Serialize};
 
@@ -35,10 +39,6 @@ pub struct Rules {
     #[serde(default)]
     pub deck: DeckSize,
 }
-
-// Les enums ci-dessous n'ont que des variantes sans données : serde les écrit en JSON sous
-// forme de chaîne ("DoubleUnlessStrictlyLowest"…), et refuse toute chaîne inconnue.
-// Enums : https://doc.rust-lang.org/stable/book/ch06-01-defining-an-enum.html
 
 /// Quand le finisseur est-il doublé ?
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

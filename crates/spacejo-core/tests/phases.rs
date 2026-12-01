@@ -3,6 +3,7 @@ mod common;
 
 use spacejo_core::{Action, GameError, Rules};
 
+/// Une action refusée ne modifie rien.
 #[test]
 fn acting_out_of_turn_is_refused() {
     let mut game = common::playing(3, Rules::default());
@@ -13,7 +14,6 @@ fn acting_out_of_turn_is_refused() {
     assert_eq!(err, GameError::NotYourTurn);
     assert_eq!(err.code(), "not_your_turn");
     assert!(!err.message().is_empty());
-    // Une action refusée ne modifie rien.
     assert_eq!(game, before);
 }
 

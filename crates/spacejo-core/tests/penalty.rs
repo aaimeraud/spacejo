@@ -9,7 +9,7 @@ fn rules(penalty: PenaltyRule, penalty_scope: PenaltyScope) -> Rules {
     }
 }
 
-// Le finisseur a {4, 6} = 10 dans tous les cas ci-dessous.
+/// Cartes du finisseur dans tous les cas ci-dessous : {4, 6} = 10.
 const CARDS: [i32; 2] = [4, 6];
 
 #[test]
@@ -67,6 +67,7 @@ fn disabled() {
     );
 }
 
+/// Un total nul (battu par -5) ou négatif (battu par -9) n'est jamais doublé.
 #[test]
 fn zero_or_negative_totals_are_never_doubled() {
     for scope in [PenaltyScope::RoundTotal, PenaltyScope::PositiveCardsOnly] {
@@ -75,17 +76,16 @@ fn zero_or_negative_totals_are_never_doubled() {
             PenaltyRule::DoubleOnlyIfBeaten,
         ] {
             let r = rules(penalty, scope);
-            // Total nul, battu par -5 : pas doublé.
             assert_eq!(finisher_round_score(&[3, -2, -1], &[-5], &r), 0);
-            // Total négatif, battu par -9 : pas doublé.
             assert_eq!(finisher_round_score(&[2, -2, -2], &[-9], &r), -2);
         }
     }
 }
 
+/// Cartes {10, -2, 4}, total 12, battu par 5 : 24 en doublant le total, 26 en doublant les
+/// cartes positives.
 #[test]
 fn penalty_scope_on_the_reference_example() {
-    // Cartes {10, -2, 4}, total 12, battu par 5.
     let cards = [10, -2, 4];
     let total = rules(
         PenaltyRule::DoubleUnlessStrictlyLowest,

@@ -4,6 +4,7 @@ mod common;
 use common::{hidden_grid, set_turn};
 use spacejo_core::{Action, Column, GameError, Rules};
 
+/// Défausse attendue : -1, puis la carte remplacée (3), puis les trois 7 de la colonne.
 #[test]
 fn three_identical_visible_cards_are_removed_to_the_discard() {
     let mut game = common::playing(2, Rules::default());
@@ -20,7 +21,6 @@ fn three_identical_visible_cards_are_removed_to_the_discard() {
         .unwrap();
 
     assert_eq!(game.players[0].grid.columns[0], Column::Removed);
-    // Défausse : -1, puis la carte remplacée (3), puis les trois 7 de la colonne.
     assert_eq!(game.discard, vec![-1, 3, 7, 7, 7]);
     assert_eq!(game.players[0].grid.card_count(), 9);
     assert_eq!(game.card_count(), before, "aucune carte perdue");
@@ -36,7 +36,6 @@ fn a_column_with_a_hidden_card_stays() {
     game.apply(0, Action::DrawFromPile).unwrap();
     game.apply(0, Action::DiscardHeldAndReveal { column: 0, row: 1 })
         .unwrap();
-    // Deux 7 visibles, un caché : la colonne reste.
     assert!(matches!(
         game.players[0].grid.columns[0],
         Column::Present(_)

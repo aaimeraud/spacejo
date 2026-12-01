@@ -15,10 +15,10 @@ fn deck_has_150_cards_with_the_official_distribution() {
     for value in 1..=12 {
         assert_eq!(count(value), 10, "valeur {value}");
     }
-    // Aucune autre valeur.
     assert!(deck.iter().all(|&c| (-2..=12).contains(&c)));
 }
 
+/// Le mélange change vraiment l'ordre, et une autre graine donne un autre ordre.
 #[test]
 fn shuffle_with_the_same_seed_gives_the_same_order() {
     let mut a = full_deck();
@@ -26,9 +26,7 @@ fn shuffle_with_the_same_seed_gives_the_same_order() {
     SplitMix64::new(7).shuffle(&mut a);
     SplitMix64::new(7).shuffle(&mut b);
     assert_eq!(a, b);
-    // Le mélange a vraiment changé l'ordre…
     assert_ne!(a, full_deck());
-    // … et une autre graine donne un autre ordre.
     let mut c = full_deck();
     SplitMix64::new(8).shuffle(&mut c);
     assert_ne!(a, c);
