@@ -10,23 +10,33 @@ pub const SEED: u64 = 42;
 
 /// Partie au salon avec `n` joueurs (« P0 » est l'hôte).
 pub fn lobby(n: usize, rules: Rules) -> Game {
-    let mut game = Game::new("P0", rules, SEED).unwrap();
+    lobby_with_seed(n, rules, SEED)
+}
+
+/// Même chose, avec une graine choisie.
+pub fn lobby_with_seed(n: usize, rules: Rules, seed: u64) -> Game {
+    let mut game = Game::new("P0", rules, seed).unwrap();
     for i in 1..n {
         game.join(&format!("P{i}")).unwrap();
     }
     game
 }
 
-/// Partie lancée, chaque joueur ayant retourné ses 2 premières cartes de la colonne 0.
-pub fn playing(n: usize, rules: Rules) -> Game {
-    let mut game = lobby(n, rules);
-    game.start(0).unwrap();
-    for p in 0..n {
+/// Mise en place : chaque joueur encore en jeu retourne les 2 premières cartes de sa colonne 0.
+pub fn reveal_two(game: &mut Game) {
+    for p in game.active_players() {
         game.apply(p, Action::RevealInitial { column: 0, row: 0 })
             .unwrap();
         game.apply(p, Action::RevealInitial { column: 0, row: 1 })
             .unwrap();
     }
+}
+
+/// Partie lancée, chaque joueur ayant retourné ses 2 premières cartes de la colonne 0.
+pub fn playing(n: usize, rules: Rules) -> Game {
+    let mut game = lobby(n, rules);
+    game.start(0).unwrap();
+    reveal_two(&mut game);
     assert!(matches!(game.phase, Phase::Playing(_)));
     game
 }

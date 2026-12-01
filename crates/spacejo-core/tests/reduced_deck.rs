@@ -38,16 +38,15 @@ fn the_official_deck_is_the_default() {
     assert_eq!(game.card_count(), DECK_SIZE);
 }
 
+/// À partir de 4 joueurs, 40 cartes chacun dépasseraient les 150 : le paquet entier est gardé.
 #[test]
 fn a_reduced_deck_has_forty_cards_per_player() {
     assert_eq!(REDUCED_DECK_CARDS_PER_PLAYER, 40);
-    // À partir de 4 joueurs, 40 cartes chacun dépasseraient les 150 : le paquet entier est alors gardé.
     for players in [2, 3, 4, 7] {
         let mut game = common::lobby(players, reduced());
         game.start(0).unwrap();
         let total = (players * REDUCED_DECK_CARDS_PER_PLAYER).min(DECK_SIZE);
         assert_eq!(game.card_count(), total, "{players} joueurs");
-        // 12 cartes dans chaque grille, 1 sur la défausse, le reste dans la pioche.
         assert_eq!(game.draw_pile.len(), total - players * CARDS_PER_PLAYER - 1);
     }
 }
@@ -83,19 +82,18 @@ fn the_same_seed_gives_the_same_reduced_deck() {
     assert_eq!(first.draw_pile, second.draw_pile);
 }
 
+/// Chaque tour, le joueur échange sans jamais retourner de carte cachée : la manche dure assez
+/// pour vider la pioche (55 cartes à 2 joueurs), sans qu'aucune carte n'apparaisse ni ne disparaisse.
 #[test]
 fn with_a_reduced_deck_the_discard_pile_is_reshuffled_during_the_round() {
     let mut game = common::playing(2, reduced());
     let total = game.card_count();
     let mut reshuffled = false;
-    // Chaque tour, le joueur pioche et échange la carte avec sa première carte présente : il ne retourne jamais de
-    // carte cachée, donc la manche dure assez longtemps pour vider la pioche (55 cartes à 2 joueurs).
     let mut turns = 0;
     while matches!(game.phase, Phase::Playing(_)) && !reshuffled && turns < 200 {
         turns += 1;
         let before = game.draw_pile.len();
         play_swap_turn(&mut game);
-        // Aucune carte ne disparaît ni n'apparaît.
         assert_eq!(game.card_count(), total);
         if game.draw_pile.len() > before {
             reshuffled = true;

@@ -8,19 +8,19 @@ use crate::rules::{PenaltyRule, PenaltyScope, Rules};
 /// - `cards` : valeurs des cartes restantes du finisseur ;
 /// - `others_raw` : totaux de manche (sans pénalité) des autres joueurs.
 ///
-/// Implémentation de référence donnée par la demande (docs/RULES.md, « Pénalité »).
+/// Implémentation de référence donnée par la demande (docs/RULES.md, « Pénalité »). Officiel : un
+/// total nul ou négatif n'est jamais doublé, et un finisseur seul (sans adversaire) non plus.
+///
+/// Le `match` porte sur un couple (règle, meilleur adversaire), le second valant `None` s'il n'y a
+/// aucun autre joueur. <https://doc.rust-lang.org/stable/book/ch06-02-match.html>
 pub fn finisher_round_score(cards: &[CardValue], others_raw: &[i32], rules: &Rules) -> i32 {
     let raw: i32 = cards.iter().sum();
-    // `min()` renvoie une `Option` : `None` s'il n'y a aucun autre joueur.
     let best_other = others_raw.iter().copied().min();
-    // `match` sur un couple : on traite chaque combinaison (règle, meilleur adversaire).
-    // https://doc.rust-lang.org/stable/book/ch06-02-match.html
     let penalized = match (rules.penalty, best_other) {
         (_, None) | (PenaltyRule::Disabled, _) => false,
         (PenaltyRule::DoubleUnlessStrictlyLowest, Some(o)) => raw >= o,
         (PenaltyRule::DoubleOnlyIfBeaten, Some(o)) => raw > o,
     };
-    // Officiel : un total nul ou négatif n'est jamais doublé.
     if !penalized || raw <= 0 {
         return raw;
     }
@@ -28,7 +28,7 @@ pub fn finisher_round_score(cards: &[CardValue], others_raw: &[i32], rules: &Rul
         PenaltyScope::RoundTotal => raw * 2,
         PenaltyScope::PositiveCardsOnly => {
             let positives: i32 = cards.iter().copied().filter(|v| *v > 0).sum();
-            raw + positives // les cartes positives comptent deux fois, les négatives une fois
+            raw + positives
         }
     }
 }

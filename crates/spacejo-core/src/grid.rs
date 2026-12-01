@@ -21,7 +21,7 @@ pub struct Cell {
 
 /// Une colonne est présente (avec ses cartes, de haut en bas) ou retirée du jeu.
 /// Enum avec données : la variante `Present` transporte un `Vec<Cell>`.
-/// https://doc.rust-lang.org/stable/book/ch06-01-defining-an-enum.html
+/// <https://doc.rust-lang.org/stable/book/ch06-01-defining-an-enum.html>
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Column {
     Present(Vec<Cell>),
@@ -57,9 +57,11 @@ impl Grid {
     }
 
     /// Carte à une position, ou `InvalidPosition` si la case n'existe pas.
+    ///
+    /// `?` n'est pas utilisable sur une `Option` dans une fonction qui renvoie un `Result` :
+    /// `ok_or` transforme l'absence en erreur.
+    /// <https://doc.rust-lang.org/stable/book/ch09-02-recoverable-errors-with-result.html>
     pub fn cell(&self, column: usize, row: usize) -> Result<&Cell, GameError> {
-        // `?` n'est pas utilisable sur une `Option` dans une fonction qui renvoie un `Result` :
-        // `ok_or` transforme l'absence en erreur. https://doc.rust-lang.org/stable/book/ch09-02-recoverable-errors-with-result.html
         match self.columns.get(column) {
             Some(Column::Present(cells)) => cells.get(row).ok_or(GameError::InvalidPosition),
             _ => Err(GameError::InvalidPosition),
@@ -115,11 +117,17 @@ impl Grid {
         self.cells().map(|cell| cell.value).collect()
     }
 
-    /// Première case cachée (dans l'ordre colonne puis ligne), s'il y en a une.
-    pub fn first_hidden(&self) -> Option<(usize, usize)> {
+    /// Positions (colonne, ligne) des cartes face cachée, dans l'ordre colonne puis ligne.
+    pub fn hidden_positions(&self) -> Vec<(usize, usize)> {
         self.positions()
             .into_iter()
-            .find(|&(c, r)| matches!(self.cell(c, r), Ok(cell) if !cell.face_up))
+            .filter(|&(c, r)| matches!(self.cell(c, r), Ok(cell) if !cell.face_up))
+            .collect()
+    }
+
+    /// Première case cachée (dans l'ordre colonne puis ligne), s'il y en a une.
+    pub fn first_hidden(&self) -> Option<(usize, usize)> {
+        self.hidden_positions().into_iter().next()
     }
 
     /// Première case présente, s'il y en a une.

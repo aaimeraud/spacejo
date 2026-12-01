@@ -18,9 +18,8 @@ pub struct SplitMix64 {
     state: u64,
 }
 
-// `Debug` écrit à la main : on n'affiche jamais l'état, qui permettrait de prédire les
-// tirages (règle d'hygiène des journaux de CLAUDE.md).
-// Traits : https://doc.rust-lang.org/stable/book/ch10-02-traits.html
+/// `Debug` écrit à la main : on n'affiche jamais l'état, qui permettrait de prédire les tirages
+/// (hygiène des journaux). Traits : <https://doc.rust-lang.org/stable/book/ch10-02-traits.html>
 impl std::fmt::Debug for SplitMix64 {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("SplitMix64 { .. }")
@@ -33,10 +32,9 @@ impl SplitMix64 {
         Self { state: seed }
     }
 
-    /// Tire le prochain nombre de 64 bits.
+    /// Tire le prochain nombre de 64 bits. Les opérations `wrapping_*` rendent voulu le dépassement
+    /// de capacité (arithmétique modulo 2^64) ; sans elles, Rust paniquerait en mode debug.
     pub fn next_u64(&mut self) -> u64 {
-        // `wrapping_*` : le dépassement de capacité est voulu (arithmétique modulo 2^64) ;
-        // sans cela, Rust paniquerait en mode debug.
         self.state = self.state.wrapping_add(0x9E37_79B9_7F4A_7C15);
         let mut z = self.state;
         z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
@@ -45,13 +43,13 @@ impl SplitMix64 {
     }
 
     /// Tire un entier uniforme dans `0..n` (renvoie 0 si `n` vaut 0, pour ne jamais paniquer).
+    /// Les tirages de la dernière « tranche » incomplète sont rejetés : sans cela, un simple `% n`
+    /// favoriserait légèrement les petits nombres (biais du modulo).
     pub fn below(&mut self, n: usize) -> usize {
         if n == 0 {
             return 0;
         }
         let n = n as u64;
-        // Rejet des valeurs de la dernière « tranche » incomplète : sans cela, un simple
-        // `% n` favoriserait légèrement les petits nombres (biais du modulo).
         let zone = u64::MAX - (u64::MAX % n);
         loop {
             let x = self.next_u64();
@@ -63,7 +61,7 @@ impl SplitMix64 {
 
     /// Mélange une liste sur place (algorithme de Fisher-Yates : chaque ordre est équiprobable).
     /// `&mut [T]` emprunte la liste en écriture sans en prendre la propriété :
-    /// https://doc.rust-lang.org/stable/book/ch04-02-references-and-borrowing.html
+    /// <https://doc.rust-lang.org/stable/book/ch04-02-references-and-borrowing.html>
     pub fn shuffle<T>(&mut self, items: &mut [T]) {
         for i in (1..items.len()).rev() {
             let j = self.below(i + 1);

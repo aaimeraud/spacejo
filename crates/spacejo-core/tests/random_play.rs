@@ -1,7 +1,9 @@
 //! Critère 13 : des parties complètes jouées au hasard (coups toujours légaux, graine fixée)
 //! se terminent toujours, et le nombre total de cartes reste 150 à chaque étape.
+mod common;
+
 use spacejo_core::{
-    Action, DeckSize, EmptyPile, EndTie, FirstPlayerTie, Game, NextRoundStarter, PenaltyRule,
+    Action, DeckSize, EmptyPile, EndTie, FirstPlayerTie, NextRoundStarter, PenaltyRule,
     PenaltyScope, Phase, Rules, SplitMix64,
 };
 
@@ -16,22 +18,21 @@ fn play_random_game(players: usize, rules: Rules, seed: u64) -> usize {
 
 /// Variante : avec une probabilité de `skip_percent` %, le joueur dont c'est le tour (ou qui doit encore
 /// retourner ses cartes) est considéré comme absent et son tour est passé par le serveur.
+///
+/// Les coups sont choisis par un générateur séparé (la partie a le sien), parmi les coups légaux de tous
+/// les joueurs, car pendant la mise en place plusieurs joueurs peuvent jouer. Aucune carte ne se perd
+/// pendant une manche : avec le paquet complet il y en a toujours 150 ; avec la pioche réduite, le paquet
+/// est refait à chaque manche (40 cartes par joueur encore en jeu).
 fn play_random_game_with_absences(
     players: usize,
     rules: Rules,
     seed: u64,
     skip_percent: usize,
 ) -> usize {
-    let mut game = Game::new("P0", rules, seed).unwrap();
-    for i in 1..players {
-        game.join(&format!("P{i}")).unwrap();
-    }
+    let mut game = common::lobby_with_seed(players, rules, seed);
     game.start(0).unwrap();
-    // Générateur séparé pour choisir les coups (la partie a le sien).
     let mut chooser = SplitMix64::new(seed ^ 0xDEAD_BEEF);
     let mut actions = 0;
-    // Aucune carte ne se perd pendant une manche. Avec le paquet complet, il y en a toujours 150 ; avec la pioche
-    // réduite, le paquet est refait à chaque manche (40 cartes par joueur encore en jeu).
     let full = rules.deck == DeckSize::Full;
     let mut round = game.round;
     let mut expected = game.card_count();
@@ -49,8 +50,6 @@ fn play_random_game_with_absences(
         if full {
             assert_eq!(expected, 150, "paquet incomplet (graine {seed})");
         }
-        // Tous les coups légaux de tous les joueurs (pendant la mise en place, plusieurs
-        // joueurs peuvent jouer).
         let mut legal: Vec<(usize, Action)> = Vec::new();
         for p in 0..players {
             for action in game.legal_actions(p) {
@@ -58,19 +57,14 @@ fn play_random_game_with_absences(
             }
         }
         assert!(!legal.is_empty(), "aucun coup légal (graine {seed})");
-        if skip_percent > 0 && chooser.below(100) < skip_percent {
-            let absent = match &game.phase {
-                Phase::Playing(turn) => Some(turn.current),
-                Phase::InitialReveal => (0..players)
-                    .find(|&p| !game.players[p].eliminated && game.players[p].initial_reveals < 2),
-                _ => None,
-            };
-            if let Some(p) = absent {
-                game.skip_absent(p)
-                    .unwrap_or_else(|e| panic!("tour non passé : {e:?}"));
-                actions += 1;
-                continue;
-            }
+        if skip_percent > 0
+            && chooser.below(100) < skip_percent
+            && let Some(&p) = game.awaited_players().first()
+        {
+            game.skip_absent(p)
+                .unwrap_or_else(|e| panic!("tour non passé : {e:?}"));
+            actions += 1;
+            continue;
         }
         let (p, action) = legal[chooser.below(legal.len())];
         game.apply(p, action)
@@ -81,7 +75,6 @@ fn play_random_game_with_absences(
         assert_eq!(game.card_count(), 150);
     }
     assert!(!game.winners.is_empty());
-    // Les gagnants ont bien le total le plus bas.
     let lowest = game
         .players
         .iter()
@@ -104,6 +97,7 @@ fn random_games_with_default_rules_always_finish() {
     }
 }
 
+/// La dernière variante, avec la pioche réduite, force de nombreux remélanges de la défausse.
 #[test]
 fn random_games_with_variants_always_finish() {
     let variants = [
@@ -124,7 +118,6 @@ fn random_games_with_variants_always_finish() {
             end_score: 10,
             ..Rules::default()
         },
-        // Pioche réduite : la défausse est souvent remélangée en pioche.
         Rules {
             deck: DeckSize::Reduced,
             end_score: 30,

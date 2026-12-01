@@ -57,6 +57,7 @@ fn rules_serialize_with_every_field() {
     );
 }
 
+/// Un champ manquant est aussi refusé, sauf `deck` (voir `rules_without_deck_keep_the_full_deck`).
 #[test]
 fn unknown_values_and_fields_are_refused() {
     let valid = serde_json::to_value(Rules::default()).unwrap();
@@ -75,8 +76,6 @@ fn unknown_values_and_fields_are_refused() {
             serde_json::from_value::<Rules>(json).is_err(),
             "valeur inconnue acceptée pour {field}"
         );
-        // Un champ manquant est aussi refusé : les réglages sont toujours complets. Seule exception, `deck`
-        // (ajouté après coup, absent = paquet complet) : voir `rules_without_deck_keep_the_full_deck`.
         if field != "deck" {
             let mut json = valid.clone();
             json.as_object_mut().unwrap().remove(field);
@@ -97,6 +96,7 @@ fn unknown_values_and_fields_are_refused() {
     );
 }
 
+/// Après le lancement, les réglages sont figés, même pour l'hôte.
 #[test]
 fn only_the_host_changes_rules_and_only_in_the_lobby() {
     let mut game = common::lobby(2, Rules::default());
@@ -115,10 +115,8 @@ fn only_the_host_changes_rules_and_only_in_the_lobby() {
     game.update_rules(0, variant).unwrap();
     assert_eq!(game.rules, variant);
 
-    // Seul l'hôte lance la partie.
     assert_eq!(game.start(1), Err(GameError::NotHost));
     game.start(0).unwrap();
-    // Après le lancement, les réglages sont figés, même pour l'hôte.
     assert_eq!(
         game.update_rules(0, Rules::default()),
         Err(GameError::WrongPhase)
@@ -149,9 +147,10 @@ fn players_and_names_are_validated() {
     assert_eq!(game.join("En trop"), Err(GameError::GameFull));
 }
 
+/// Un navigateur qui a encore l'ancienne interface envoie les 7 réglages d'origine : on garde
+/// le paquet complet. Les autres réglages restent obligatoires.
 #[test]
 fn rules_without_deck_keep_the_full_deck() {
-    // Un navigateur qui a encore l'ancienne interface envoie les 7 réglages d'origine : on garde le paquet complet.
     let json = serde_json::json!({
         "penalty": "DoubleUnlessStrictlyLowest",
         "penalty_scope": "RoundTotal",
@@ -163,7 +162,6 @@ fn rules_without_deck_keep_the_full_deck() {
     });
     let rules: Rules = serde_json::from_value(json).unwrap();
     assert_eq!(rules, Rules::default());
-    // Les autres réglages restent obligatoires.
     let missing = serde_json::json!({ "deck": "Reduced", "end_score": 100 });
     assert!(serde_json::from_value::<Rules>(missing).is_err());
 }

@@ -19,6 +19,8 @@ fn some_hidden(game: &Game, player: usize) -> (usize, usize) {
     game.players[player].grid.first_hidden().unwrap()
 }
 
+/// Les vues, et leur JSON (ce qui part vraiment sur le réseau), restent identiques pour tous,
+/// propriétaire compris : une carte face cachée n'est connue de personne.
 #[test]
 fn changing_one_hidden_card_does_not_change_the_other_players_views() {
     let game = common::playing(3, Rules::default());
@@ -26,16 +28,13 @@ fn changing_one_hidden_card_does_not_change_the_other_players_views() {
     let original = game.players[1].grid.cell(c, r).unwrap().value;
     let altered = with_card_value(&game, 1, c, r, if original == 12 { -2 } else { 12 });
 
-    // Pour les joueurs qui ne possèdent pas la carte, les deux vues sont identiques.
     for viewer in [0, 2] {
         assert_eq!(view_for(&game, viewer), view_for(&altered, viewer));
-        // Même chose une fois sérialisée en JSON (ce qui part vraiment sur le réseau).
         assert_eq!(
             serde_json::to_string(&view_for(&game, viewer)).unwrap(),
             serde_json::to_string(&view_for(&altered, viewer)).unwrap()
         );
     }
-    // Même pour le propriétaire : une carte face cachée n'est connue de personne.
     assert_eq!(view_for(&game, 1), view_for(&altered, 1));
 }
 
@@ -72,7 +71,6 @@ fn hidden_slots_carry_no_value_and_visible_ones_do() {
             }
         }
     }
-    // En JSON, une case cachée n'a pas de champ « value ».
     let json = serde_json::to_value(&view).unwrap();
     let first_column = &json["players"][0]["grid"][1]["slots"][0];
     assert_eq!(first_column, &serde_json::json!({ "kind": "Hidden" }));
@@ -90,7 +88,6 @@ fn a_card_drawn_from_the_pile_is_only_shown_to_its_holder() {
     };
     assert_eq!(view_for(&game, other).held.unwrap().value, None);
 
-    // Changer la carte piochée ne change pas la vue de l'autre joueur.
     let mut altered = game.clone();
     if let spacejo_core::Phase::Playing(turn) = &mut altered.phase {
         turn.held.as_mut().unwrap().value = if value == 12 { -2 } else { 12 };
@@ -107,6 +104,7 @@ fn a_card_taken_from_the_discard_stays_public() {
     assert_eq!(view_for(&game, 1 - p).held.unwrap().value, Some(top));
 }
 
+/// L'état du générateur aléatoire n'apparaît nulle part.
 #[test]
 fn the_view_shows_public_information() {
     let game = common::playing(3, Rules::default());
@@ -123,7 +121,6 @@ fn the_view_shows_public_information() {
     assert_eq!(view.discard_top, game.discard.last().copied());
     assert_eq!(view.current_player, game.current_player());
     assert!(view.winners.is_empty());
-    // L'état du générateur aléatoire n'apparaît nulle part.
     let json = serde_json::to_string(&view).unwrap();
     assert!(!json.contains("rng"));
     assert!(!json.contains("state"));

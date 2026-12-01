@@ -41,6 +41,7 @@ fn everyone_sees_who_voted_and_who_decides() {
     assert_eq!(view.next_round_decider, Some(HOST));
 }
 
+/// Le joueur 2 n'a pas voté : il quitte la partie, comme s'il l'avait quittée lui-même.
 #[test]
 fn the_host_starts_the_round_with_the_voters_only() {
     let mut game = round_over(4);
@@ -49,7 +50,6 @@ fn the_host_starts_the_round_with_the_voters_only() {
     game.apply(HOST, Action::NextRound).unwrap();
     assert_eq!(game.phase, Phase::InitialReveal);
     assert_eq!(game.round, 2);
-    // Le joueur 2 n'a pas voté : il quitte la partie, comme s'il l'avait quittée lui-même.
     assert!(game.players[2].eliminated);
     assert!(game.players[2].abandoned);
     assert_eq!(

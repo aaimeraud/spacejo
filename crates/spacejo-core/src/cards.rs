@@ -25,10 +25,9 @@ pub const DECK_COMPOSITION: [(CardValue, usize); 15] = [
 /// Nombre total de cartes : 150.
 pub const DECK_SIZE: usize = 150;
 
-/// Construit le paquet complet, non mélangé.
+/// Construit le paquet complet, non mélangé : `flat_map` produit, pour chaque (valeur, nombre),
+/// `nombre` copies de la valeur. Itérateurs : <https://doc.rust-lang.org/stable/book/ch13-02-iterators.html>
 pub fn full_deck() -> Vec<CardValue> {
-    // Itérateurs : `flat_map` produit, pour chaque (valeur, nombre), `nombre` copies de la valeur.
-    // https://doc.rust-lang.org/stable/book/ch13-02-iterators.html
     DECK_COMPOSITION
         .iter()
         .flat_map(|&(value, count)| std::iter::repeat_n(value, count))

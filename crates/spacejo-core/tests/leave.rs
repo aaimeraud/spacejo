@@ -8,8 +8,6 @@ fn names(game: &Game) -> Vec<&str> {
     game.players.iter().map(|p| p.name.as_str()).collect()
 }
 
-// ----- Salon -----
-
 #[test]
 fn a_player_who_leaves_the_lobby_is_removed_and_the_others_move_up() {
     let mut game = common::lobby(4, Rules::default());
@@ -65,8 +63,6 @@ fn kicking_is_refused_after_the_start() {
     assert_eq!(game.kick(HOST, 1), Err(GameError::WrongPhase));
 }
 
-// ----- Partie lancée -----
-
 #[test]
 fn abandoning_eliminates_the_player_and_marks_it_for_everyone() {
     let mut game = common::playing(3, Rules::default());
@@ -74,12 +70,10 @@ fn abandoning_eliminates_the_player_and_marks_it_for_everyone() {
     game.abandon(2).unwrap();
     assert!(game.players[2].abandoned);
     assert!(game.players[2].eliminated);
-    // Tout le monde le voit dans sa vue.
     for viewer in 0..3 {
         let view = serde_json::to_value(view_for(&game, viewer)).unwrap();
         assert_eq!(view["players"][2]["abandoned"], true);
     }
-    // Il ne joue plus ; le tour saute sa place.
     assert_eq!(
         game.apply(2, Action::DrawFromPile),
         Err(GameError::Eliminated)
