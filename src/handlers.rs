@@ -1,23 +1,20 @@
-//! Les treize opérations de l'API (docs/CONTRACT.md), indépendantes du serveur HTTP (voir `server`).
+//! Les opérations de l'API (docs/CONTRACT.md), indépendantes du serveur HTTP (voir `server`).
 //!
-//! Chaque opération suit le même parcours (serverless : rien n'est gardé en mémoire) :
-//! valider la requête → charger la partie → identifier le joueur par son jeton → vérifier
-//! `expected_version` → appliquer l'opération du core → sauvegarder avec le verrou optimiste →
-//! répondre avec la vue filtrée du joueur.
+//! Rien n'est gardé en mémoire entre deux requêtes : chaque opération charge la partie en base
+//! (`load_as_player`), applique l'opération du core, puis sauvegarde avec le verrou optimiste.
+
+use std::collections::HashMap;
+use std::time::Duration;
 
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use spacejo_core::{
-    Action, Game, GameError, HOST, INITIAL_REVEALS, MAX_MISSED_TURNS, MAX_PLAYERS, Phase, PlayerId,
-    Rules, view_for,
+    Action, Game, GameError, HOST, MAX_MISSED_TURNS, MAX_PLAYERS, Phase, PlayerId, Rules, view_for,
 };
 
 use crate::auth;
 use crate::error::ApiError;
-use std::collections::HashMap;
-use std::time::Duration;
-
 use crate::store::{ChatMessage, Record, Store, StoreError};
 use crate::stored::StoredGame;
 
@@ -69,7 +66,7 @@ pub enum Endpoint {
 }
 
 impl Endpoint {
-    /// Route correspondant à un chemin (`/api/create` → `Create`), pour le serveur local.
+    /// Route correspondant à un chemin (`/api/create` → `Create`).
     pub fn from_path(path: &str) -> Option<Endpoint> {
         match path.trim_end_matches('/') {
             "/api/create" => Some(Endpoint::Create),
@@ -90,7 +87,8 @@ impl Endpoint {
         }
     }
 
-    fn method(self) -> &'static str {
+    /// Méthode HTTP attendue par la route : `GET` pour les lectures, `POST` pour le reste.
+    pub fn method(self) -> &'static str {
         match self {
             Endpoint::State | Endpoint::PublicGames | Endpoint::Messages => "GET",
             _ => "POST",
@@ -130,8 +128,6 @@ impl From<ApiError> for ApiResponse {
         }
     }
 }
-
-// Corps des requêtes. `deny_unknown_fields` : tout champ inattendu est refusé.
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -221,25 +217,25 @@ struct ChatRequest {
 }
 
 /// Point d'entrée : traite une requête et renvoie toujours une réponse (succès ou erreur).
-pub async fn handle(store: &Store, endpoint: Endpoint, request: ApiRequest) -> ApiResponse {
+pub async fn handle(store: &Store, endpoint: Endpoint, request: &ApiRequest) -> ApiResponse {
     let result = if request.method != endpoint.method() {
         Err(ApiError::method_not_allowed())
     } else {
         match endpoint {
-            Endpoint::Create => create(store, &request).await,
-            Endpoint::Join => join(store, &request).await,
-            Endpoint::Rules => update_rules(store, &request).await,
-            Endpoint::Start => start(store, &request).await,
-            Endpoint::Action => action(store, &request).await,
-            Endpoint::Skip => skip(store, &request).await,
-            Endpoint::State => state(store, &request).await,
-            Endpoint::PublicGames => public_games(store, &request).await,
-            Endpoint::Visibility => visibility(store, &request).await,
-            Endpoint::Leave => leave(store, &request).await,
-            Endpoint::Kick => kick(store, &request).await,
-            Endpoint::Chat => chat(store, &request).await,
-            Endpoint::Messages => messages(store, &request).await,
-            Endpoint::React => react(store, &request).await,
+            Endpoint::Create => create(store, request).await,
+            Endpoint::Join => join(store, request).await,
+            Endpoint::Rules => update_rules(store, request).await,
+            Endpoint::Start => start(store, request).await,
+            Endpoint::Action => action(store, request).await,
+            Endpoint::Skip => skip(store, request).await,
+            Endpoint::State => state(store, request).await,
+            Endpoint::PublicGames => public_games(store, request).await,
+            Endpoint::Visibility => visibility(store, request).await,
+            Endpoint::Leave => leave(store, request).await,
+            Endpoint::Kick => kick(store, request).await,
+            Endpoint::Chat => chat(store, request).await,
+            Endpoint::Messages => messages(store, request).await,
+            Endpoint::React => react(store, request).await,
         }
     };
     match result {
@@ -248,13 +244,12 @@ pub async fn handle(store: &Store, endpoint: Endpoint, request: ApiRequest) -> A
     }
 }
 
-// ----- Opérations -----
-
+/// Crée une partie dont le demandeur est l'hôte. Sans réglages : règles officielles (enregistrées en entier dans
+/// la partie). Sans `public` : partie privée, visible de tous seulement si l'hôte le demande. Un code déjà pris
+/// (très improbable) est remplacé par un autre tirage.
 async fn create(store: &Store, request: &ApiRequest) -> Result<ApiResponse, ApiError> {
     let body: CreateRequest = parse_body(&request.body)?;
-    // Sans réglages : règles officielles. Les réglages complets sont enregistrés dans la partie.
     let rules = body.rules.unwrap_or_default();
-    // Sans précision, la partie est privée : on ne la rend visible de tous que si l'hôte le demande.
     let public = body.public.unwrap_or(false);
     let game = Game::new(&body.name, rules, auth::generate_seed()?)?;
     purge_expired(store).await;
@@ -262,19 +257,15 @@ async fn create(store: &Store, request: &ApiRequest) -> Result<ApiResponse, ApiE
     let stored = StoredGame::new(game, vec![auth::hash_token(&token)]);
     let state = encode(&stored)?;
 
-    // Un code déjà pris (très improbable) : on en tire un autre.
     for _ in 0..MAX_WRITE_ATTEMPTS {
         let code = auth::generate_code()?;
         match store.insert(&code, &state, public).await {
             Ok(record) => {
-                let presence = store
-                    .touch_presence(record.id, 0)
-                    .await
-                    .map_err(storage_error)?;
-                let mut body = game_payload(&record, &stored, 0, &presence);
+                let version = record.version;
+                let mut body = payload_after_write(store, record, version, &stored, HOST).await?;
                 body["code"] = json!(code);
                 body["token"] = json!(token);
-                body["player_id"] = json!(0);
+                body["player_id"] = json!(HOST);
                 return Ok(ApiResponse { status: 201, body });
             }
             Err(StoreError::CodeTaken) => continue,
@@ -284,13 +275,13 @@ async fn create(store: &Store, request: &ApiRequest) -> Result<ApiResponse, ApiE
     Err(ApiError::internal())
 }
 
+/// Ajoute un joueur à la partie. Il ne connaît pas encore la version : en cas d'écriture concurrente (deux
+/// joueurs rejoignent en même temps), le serveur relit la partie et réessaie.
 async fn join(store: &Store, request: &ApiRequest) -> Result<ApiResponse, ApiError> {
     let body: JoinRequest = parse_body(&request.body)?;
     let code = auth::normalize_code(&body.code)?;
     purge_expired(store).await;
     let token = auth::generate_token()?;
-    // Le joueur qui rejoint ne connaît pas encore la version : en cas d'écriture concurrente
-    // (deux joueurs rejoignent en même temps), on relit et on réessaie.
     for _ in 0..MAX_WRITE_ATTEMPTS {
         let (record, mut stored) = load(store, &code).await?;
         let player = stored.game.join(&body.name)?;
@@ -300,16 +291,7 @@ async fn join(store: &Store, request: &ApiRequest) -> Result<ApiResponse, ApiErr
             .await
         {
             Ok(version) => {
-                let presence = store
-                    .touch_presence(record.id, player)
-                    .await
-                    .map_err(storage_error)?;
-                let saved = Record {
-                    version,
-                    idle_seconds: 0.0,
-                    ..record
-                };
-                let mut body = game_payload(&saved, &stored, player, &presence);
+                let mut body = payload_after_write(store, record, version, &stored, player).await?;
                 body["code"] = json!(code);
                 body["token"] = json!(token);
                 body["player_id"] = json!(player);
@@ -360,19 +342,14 @@ async fn action(store: &Store, request: &ApiRequest) -> Result<ApiResponse, ApiE
 
 /// L'hôte passe, sans attendre la fin du délai, le tour du joueur absent qui bloque la partie.
 /// Mêmes conséquences qu'un passage automatique : tour manqué compté, élimination au tour de trop.
+/// Seul le joueur absent qui bloque la partie peut être passé, jamais un joueur présent.
 async fn skip(store: &Store, request: &ApiRequest) -> Result<ApiResponse, ApiError> {
     let body: SkipRequest = parse_body(&request.body)?;
-    let code = auth::normalize_code(&body.code)?;
-    let token = require_token(request)?;
-    let (record, mut stored) = load(store, &code).await?;
-    let player = identify(&stored, token)?;
-    if body.expected_version != record.version {
-        return Err(ApiError::version_conflict());
-    }
+    let (record, mut stored, player) =
+        load_as_player(store, request, &body.code, Some(body.expected_version)).await?;
     if player != HOST {
         return Err(GameError::NotHost.into());
     }
-    // Seul le joueur absent qui bloque la partie peut être passé : jamais un joueur présent.
     let presence = store.presence(record.id).await.map_err(storage_error)?;
     if blocking_absent_player(&stored.game, &presence) != Some(body.player) {
         return Err(ApiError::player_not_absent());
@@ -381,44 +358,37 @@ async fn skip(store: &Store, request: &ApiRequest) -> Result<ApiResponse, ApiErr
     save_as_player(store, record, &stored, player).await
 }
 
+/// État de la partie vu par le joueur (polling). Ce polling des joueurs présents fait aussi avancer la partie
+/// quand un absent bloque son tour (`skip_absent_player`). Si rien n'a changé depuis `known_version`, la
+/// réponse est minimale : sans la vue, mais avec la présence, qui change sans modifier la partie.
 async fn state(store: &Store, request: &ApiRequest) -> Result<ApiResponse, ApiError> {
     let mut code = None;
     let mut known_version = None;
-    for pair in request.query.split('&').filter(|p| !p.is_empty()) {
-        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-        match key {
-            "code" => code = Some(auth::normalize_code(value)?),
-            "known_version" => {
+    for param in query_params(&request.query, &["code", "known_version"]) {
+        match param? {
+            ("code", value) => code = Some(auth::normalize_code(value)?),
+            (_, value) => {
                 let parsed = value
                     .parse::<i32>()
                     .map_err(|_| ApiError::invalid_request("known_version doit être un entier"))?;
                 known_version = Some(parsed);
             }
-            other => {
-                return Err(ApiError::invalid_request(format!(
-                    "paramètre inconnu « {other} »"
-                )));
-            }
         }
     }
     let code = code.ok_or_else(|| ApiError::invalid_request("paramètre « code » manquant"))?;
-    let token = require_token(request)?;
-    let (record, stored) = load(store, &code).await?;
-    let player = identify(&stored, token)?;
+    let (record, stored, player) = load_as_player(store, request, &code, None).await?;
     let presence = store
         .touch_presence(record.id, player)
         .await
         .map_err(storage_error)?;
-    // Le polling des joueurs présents fait avancer la partie quand un absent bloque son tour.
     let (record, stored) = skip_absent_player(store, &code, record, stored, &presence).await?;
-    let mut body = game_payload(&record, &stored, player, &presence);
-    // Rien n'a changé depuis la dernière lecture du client : réponse minimale (sans la vue), mais
-    // avec la présence, qui change sans modifier la partie.
     let changed = known_version != Some(record.version);
+    let mut body = if changed {
+        game_payload(&record, &stored, player, &presence)
+    } else {
+        status_payload(&record, &stored, &presence)
+    };
     body["changed"] = json!(changed);
-    if !changed && let Some(object) = body.as_object_mut() {
-        object.remove("view");
-    }
     Ok(ApiResponse::ok(body))
 }
 
@@ -427,40 +397,19 @@ async fn state(store: &Store, request: &ApiRequest) -> Result<ApiResponse, ApiEr
 /// faites ici, avec les mêmes erreurs que pour les réglages.
 async fn visibility(store: &Store, request: &ApiRequest) -> Result<ApiResponse, ApiError> {
     let body: VisibilityRequest = parse_body(&request.body)?;
-    let code = auth::normalize_code(&body.code)?;
-    let token = require_token(request)?;
-    let (record, stored) = load(store, &code).await?;
-    let player = identify(&stored, token)?;
-    if body.expected_version != record.version {
-        return Err(ApiError::version_conflict());
-    }
-    if player != HOST {
-        return Err(GameError::NotHost.into());
-    }
-    if stored.game.phase != Phase::Lobby {
-        return Err(GameError::WrongPhase.into());
-    }
-    let version = match store
+    let (record, stored, player) =
+        load_as_player(store, request, &body.code, Some(body.expected_version)).await?;
+    stored.game.require_host(player, Phase::Lobby)?;
+    let version = store
         .set_public(record.id, body.public, record.version)
         .await
-    {
-        Ok(version) => version,
-        Err(StoreError::Conflict) => return Err(ApiError::version_conflict()),
-        Err(error) => return Err(storage_error(error)),
-    };
-    let presence = store
-        .touch_presence(record.id, player)
-        .await
         .map_err(storage_error)?;
-    let saved = Record {
-        version,
-        idle_seconds: 0.0,
+    let record = Record {
         public: body.public,
         ..record
     };
-    Ok(ApiResponse::ok(game_payload(
-        &saved, &stored, player, &presence,
-    )))
+    let body = payload_after_write(store, record, version, &stored, player).await?;
+    Ok(ApiResponse::ok(body))
 }
 
 /// Un joueur quitte la partie. Au salon, il en est retiré (les joueurs suivants avancent d'une place) ;
@@ -469,11 +418,8 @@ async fn visibility(store: &Store, request: &ApiRequest) -> Result<ApiResponse, 
 /// de changer, donc le serveur relit et réessaie en cas d'écriture concurrente (comme pour la jonction).
 async fn leave(store: &Store, request: &ApiRequest) -> Result<ApiResponse, ApiError> {
     let body: LeaveRequest = parse_body(&request.body)?;
-    let code = auth::normalize_code(&body.code)?;
-    let token = require_token(request)?;
     for _ in 0..MAX_WRITE_ATTEMPTS {
-        let (record, mut stored) = load(store, &code).await?;
-        let player = identify(&stored, token)?;
+        let (record, mut stored, player) = load_as_player(store, request, &body.code, None).await?;
         let in_lobby = stored.game.phase == Phase::Lobby;
         let nothing_to_do =
             stored.game.phase == Phase::GameOver || (in_lobby && stored.game.players.len() <= 1);
@@ -510,13 +456,8 @@ async fn leave(store: &Store, request: &ApiRequest) -> Result<ApiResponse, ApiEr
 /// d'une place. Le joueur retiré découvrira au prochain polling que son jeton n'est plus reconnu.
 async fn kick(store: &Store, request: &ApiRequest) -> Result<ApiResponse, ApiError> {
     let body: KickRequest = parse_body(&request.body)?;
-    let code = auth::normalize_code(&body.code)?;
-    let token = require_token(request)?;
-    let (record, mut stored) = load(store, &code).await?;
-    let host = identify(&stored, token)?;
-    if body.expected_version != record.version {
-        return Err(ApiError::version_conflict());
-    }
+    let (record, mut stored, host) =
+        load_as_player(store, request, &body.code, Some(body.expected_version)).await?;
     stored.game.kick(host, body.player)?;
     stored.token_hashes.remove(body.player);
     let id = record.id;
@@ -532,11 +473,8 @@ async fn kick(store: &Store, request: &ApiRequest) -> Result<ApiResponse, ApiErr
 /// la version de la partie ne change pas. Le texte n'est jamais journalisé.
 async fn chat(store: &Store, request: &ApiRequest) -> Result<ApiResponse, ApiError> {
     let body: ChatRequest = parse_body(&request.body)?;
-    let code = auth::normalize_code(&body.code)?;
-    let token = require_token(request)?;
+    let (record, stored, player) = load_as_player(store, request, &body.code, None).await?;
     let text = clean_message(&body.text)?;
-    let (record, stored) = load(store, &code).await?;
-    let player = identify(&stored, token)?;
     let name = stored
         .game
         .players
@@ -552,20 +490,17 @@ async fn chat(store: &Store, request: &ApiRequest) -> Result<ApiResponse, ApiErr
     ))
 }
 
-/// Un joueur pose, change ou retire (`reaction: null`) sa réaction à un message du chat de sa partie. Comme les
-/// messages, les réactions ne font pas partie de l'état du jeu : la version de la partie ne change pas.
+/// Un joueur pose, change ou retire sa réaction à un message du chat de sa partie : `reaction` vaut un nom de
+/// `CHAT_REACTIONS`, ou `null` pour la retirer ; tout le reste est refusé. Comme les messages, les réactions ne
+/// font pas partie de l'état du jeu : la version de la partie ne change pas.
 async fn react(store: &Store, request: &ApiRequest) -> Result<ApiResponse, ApiError> {
     let body: ReactRequest = parse_body(&request.body)?;
-    let code = auth::normalize_code(&body.code)?;
-    let token = require_token(request)?;
-    // `null` retire la réaction ; sinon, un nom de la liste fermée. Tout le reste est refusé.
+    let (record, _, player) = load_as_player(store, request, &body.code, None).await?;
     let reaction = match &body.reaction {
         Value::Null => None,
         Value::String(name) if CHAT_REACTIONS.contains(&name.as_str()) => Some(name.as_str()),
         _ => return Err(ApiError::invalid_reaction()),
     };
-    let (record, stored) = load(store, &code).await?;
-    let player = identify(&stored, token)?;
     let message = store
         .set_reaction(record.id, body.message, player, reaction)
         .await
@@ -580,26 +515,18 @@ async fn react(store: &Store, request: &ApiRequest) -> Result<ApiResponse, ApiEr
 async fn messages(store: &Store, request: &ApiRequest) -> Result<ApiResponse, ApiError> {
     let mut code = None;
     let mut after = 0;
-    for pair in request.query.split('&').filter(|p| !p.is_empty()) {
-        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-        match key {
-            "code" => code = Some(auth::normalize_code(value)?),
-            "after" => {
+    for param in query_params(&request.query, &["code", "after"]) {
+        match param? {
+            ("code", value) => code = Some(auth::normalize_code(value)?),
+            (_, value) => {
                 after = value
                     .parse::<i64>()
                     .map_err(|_| ApiError::invalid_request("after doit être un entier"))?;
             }
-            other => {
-                return Err(ApiError::invalid_request(format!(
-                    "paramètre inconnu « {other} »"
-                )));
-            }
         }
     }
     let code = code.ok_or_else(|| ApiError::invalid_request("paramètre « code » manquant"))?;
-    let token = require_token(request)?;
-    let (record, stored) = load(store, &code).await?;
-    identify(&stored, token)?;
+    let (record, _, _) = load_as_player(store, request, &code, None).await?;
     let messages = store
         .messages(record.id, after, MAX_CHAT_HISTORY)
         .await
@@ -652,7 +579,7 @@ fn message_json(message: &ChatMessage) -> Value {
 
 /// Parties publiques que l'on peut rejoindre, pour l'accueil. Sans jeton : on n'y donne que le code, le nom
 /// de l'hôte et le nombre de joueurs (aucune carte, aucun jeton). Seul l'hôte présent garde sa partie dans
-/// la liste : un salon abandonné disparaît de lui-même.
+/// la liste : un salon abandonné disparaît de lui-même. Une partie illisible (format inconnu) est omise.
 async fn public_games(store: &Store, request: &ApiRequest) -> Result<ApiResponse, ApiError> {
     if !request.query.is_empty() {
         return Err(ApiError::invalid_request(
@@ -663,7 +590,6 @@ async fn public_games(store: &Store, request: &ApiRequest) -> Result<ApiResponse
         .list_public(PRESENCE_TIMEOUT_SECS, MAX_PLAYERS, PUBLIC_GAMES_LIMIT)
         .await
         .map_err(storage_error)?;
-    // Une partie illisible (format inconnu) est simplement omise de la liste.
     let games: Vec<Value> = rows
         .into_iter()
         .filter_map(|row| {
@@ -680,10 +606,8 @@ async fn public_games(store: &Store, request: &ApiRequest) -> Result<ApiResponse
     Ok(ApiResponse::ok(json!({ "games": games })))
 }
 
-// ----- Briques communes -----
-
-/// Parcours commun de `rules`, `start` et `action` : jeton, version attendue, opération du
-/// core, sauvegarde avec verrou optimiste, puis vue filtrée.
+/// Parcours commun de `rules`, `start` et `action` : partie chargée pour le joueur (`load_as_player`),
+/// opération du core, sauvegarde avec verrou optimiste, puis vue filtrée.
 ///
 /// `operation` est une fermeture (closure) qui reçoit la partie à modifier et le joueur.
 /// https://doc.rust-lang.org/stable/book/ch13-01-closures.html
@@ -697,16 +621,29 @@ async fn write_as_player<F>(
 where
     F: FnOnce(&mut Game, PlayerId) -> Result<(), spacejo_core::GameError>,
 {
-    let code = auth::normalize_code(code)?;
-    let token = require_token(request)?;
-    let (record, mut stored) = load(store, &code).await?;
-    let player = identify(&stored, token)?;
-    // Écran périmé ou requête rejouée : refus, rien n'est écrit.
-    if expected_version != record.version {
-        return Err(ApiError::version_conflict());
-    }
+    let (record, mut stored, player) =
+        load_as_player(store, request, code, Some(expected_version)).await?;
     operation(&mut stored.game, player)?;
     save_as_player(store, record, &stored, player).await
+}
+
+/// Charge la partie `code` pour le joueur qui envoie la requête, dans cet ordre : code valide, jeton présent,
+/// partie existante, jeton reconnu dans CETTE partie, puis, si `expected_version` est donnée, version
+/// inchangée. Une version différente (écran périmé ou requête rejouée) est refusée et rien n'est écrit.
+async fn load_as_player(
+    store: &Store,
+    request: &ApiRequest,
+    code: &str,
+    expected_version: Option<i32>,
+) -> Result<(Record, StoredGame, PlayerId), ApiError> {
+    let code = auth::normalize_code(code)?;
+    let token = require_token(request)?;
+    let (record, stored) = load(store, &code).await?;
+    let player = identify(&stored, token)?;
+    if expected_version.is_some_and(|expected| expected != record.version) {
+        return Err(ApiError::version_conflict());
+    }
+    Ok((record, stored, player))
 }
 
 /// Sauvegarde la partie modifiée (verrou optimiste), note la présence du joueur et lui renvoie sa vue.
@@ -716,29 +653,38 @@ async fn save_as_player(
     stored: &StoredGame,
     player: PlayerId,
 ) -> Result<ApiResponse, ApiError> {
-    let version = match store
+    let version = store
         .save(record.id, &encode(stored)?, record.version)
         .await
-    {
-        Ok(version) => version,
-        Err(StoreError::Conflict) => return Err(ApiError::version_conflict()),
-        Err(error) => return Err(storage_error(error)),
-    };
+        .map_err(storage_error)?;
+    let body = payload_after_write(store, record, version, stored, player).await?;
+    Ok(ApiResponse::ok(body))
+}
+
+/// Après une écriture réussie en `version` : note la présence du joueur et construit sa réponse.
+async fn payload_after_write(
+    store: &Store,
+    record: Record,
+    version: i32,
+    stored: &StoredGame,
+    player: PlayerId,
+) -> Result<Value, ApiError> {
     let presence = store
         .touch_presence(record.id, player)
         .await
         .map_err(storage_error)?;
-    let saved = Record {
+    let record = written(record, version);
+    Ok(game_payload(&record, stored, player, &presence))
+}
+
+/// La partie telle qu'elle est en base juste après une écriture en `version` : la partie vient d'être modifiée.
+fn written(record: Record, version: i32) -> Record {
+    Record {
         version,
         idle_seconds: 0.0,
         ..record
-    };
-    Ok(ApiResponse::ok(game_payload(
-        &saved, stored, player, &presence,
-    )))
+    }
 }
-
-// ----- Présence et joueurs absents -----
 
 /// Le joueur est-il absent ? (Jamais vu, ou aucune requête depuis `PRESENCE_TIMEOUT_SECS`.)
 fn is_absent(presence: &HashMap<usize, f64>, player: PlayerId) -> bool {
@@ -750,19 +696,15 @@ fn is_absent(presence: &HashMap<usize, f64>, player: PlayerId) -> bool {
 /// Joueur absent qui bloque la partie : celui dont c'est le tour, ou, pendant la mise en place, le
 /// premier qui n'a pas encore retourné ses cartes.
 fn blocking_absent_player(game: &Game, presence: &HashMap<usize, f64>) -> Option<PlayerId> {
-    match &game.phase {
-        Phase::Playing(turn) => Some(turn.current).filter(|&p| is_absent(presence, p)),
-        Phase::InitialReveal => (0..game.players.len()).find(|&p| {
-            let player = &game.players[p];
-            !player.eliminated && player.initial_reveals < INITIAL_REVEALS && is_absent(presence, p)
-        }),
-        _ => None,
-    }
+    game.awaited_players()
+        .into_iter()
+        .find(|&p| is_absent(presence, p))
 }
 
 /// Si un joueur absent bloque la partie depuis plus de `ABSENT_TURN_WAIT_SECS`, passe son tour
 /// (et l'élimine au tour manqué de trop). Une seule fois par requête ; en cas d'écriture concurrente,
-/// on relit simplement la partie.
+/// on relit simplement la partie. Le passage est essayé sur une copie : s'il échoue, la partie lue
+/// est renvoyée intacte.
 async fn skip_absent_player(
     store: &Store,
     code: &str,
@@ -781,28 +723,29 @@ async fn skip_absent_player(
         return Ok((record, stored));
     }
     match store.save(record.id, &encode(&next)?, record.version).await {
-        Ok(version) => Ok((
-            Record {
-                version,
-                idle_seconds: 0.0,
-                ..record
-            },
-            next,
-        )),
+        Ok(version) => Ok((written(record, version), next)),
         Err(StoreError::Conflict) => load(store, code).await,
         Err(error) => Err(storage_error(error)),
     }
 }
 
-/// Corps commun des réponses qui donnent l'état : version, vue filtrée, présence de chaque joueur et
-/// compte à rebours si l'on attend un joueur absent (format : docs/CONTRACT.md). `presence` vient de
-/// `Store::touch_presence`, lue avec la présence du joueur lui-même (un seul aller-retour vers la base).
+/// Corps commun des réponses qui donnent l'état : `status_payload` plus la vue filtrée du joueur
+/// (format : docs/CONTRACT.md).
 fn game_payload(
     record: &Record,
     stored: &StoredGame,
     player: PlayerId,
     presence: &HashMap<usize, f64>,
 ) -> Value {
+    let mut body = status_payload(record, stored, presence);
+    body["view"] = json!(view_for(&stored.game, player));
+    body
+}
+
+/// Version, visibilité, présence de chaque joueur et compte à rebours si l'on attend un joueur absent, sans la
+/// vue. `presence` vient de `Store::touch_presence`, lue avec la présence du joueur lui-même (un seul
+/// aller-retour vers la base).
+fn status_payload(record: &Record, stored: &StoredGame, presence: &HashMap<usize, f64>) -> Value {
     let connected: Vec<Value> = (0..stored.game.players.len())
         .map(|p| json!({ "player": p, "connected": !is_absent(presence, p) }))
         .collect();
@@ -820,14 +763,31 @@ fn game_payload(
     json!({
         "version": record.version,
         "public": record.public,
-        "view": view_for(&stored.game, player),
         "presence": connected,
         "waiting": waiting,
     })
 }
 
-/// Lit un corps JSON dans le type attendu ; toute erreur (JSON invalide, champ inconnu ou
-/// manquant, valeur d'enum inconnue) devient un `400 invalid_request`.
+/// Paramètres `clé=valeur` d'une URL, dans leur ordre. Une clé absente de `allowed` donne une erreur à sa
+/// place dans l'ordre, ce qui garde la même erreur qu'une lecture paramètre par paramètre.
+fn query_params<'q>(
+    query: &'q str,
+    allowed: &[&str],
+) -> impl Iterator<Item = Result<(&'q str, &'q str), ApiError>> {
+    query.split('&').filter(|p| !p.is_empty()).map(move |pair| {
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        if allowed.contains(&key) {
+            Ok((key, value))
+        } else {
+            Err(ApiError::invalid_request(format!(
+                "paramètre inconnu « {key} »"
+            )))
+        }
+    })
+}
+
+/// Lit un corps JSON dans le type attendu ; toute erreur (JSON invalide, champ inconnu grâce à
+/// `deny_unknown_fields`, champ manquant, valeur d'enum inconnue) devient un `400 invalid_request`.
 fn parse_body<T: DeserializeOwned>(body: &[u8]) -> Result<T, ApiError> {
     serde_json::from_slice(body).map_err(ApiError::invalid_request)
 }
@@ -844,17 +804,18 @@ fn identify(stored: &StoredGame, token: &str) -> Result<PlayerId, ApiError> {
     auth::find_player(&stored.token_hashes, token).ok_or_else(ApiError::invalid_token)
 }
 
-/// Charge et décode une partie.
+/// Charge et décode une partie. L'état JSON est déplacé hors du `Record` (`std::mem::take`, sans copie) : le
+/// `Record` renvoyé a un `state` vide (`null`). En cas d'état illisible, le journal ne contient que l'identifiant
+/// de la partie et la raison, aucune donnée de la partie.
 async fn load(store: &Store, code: &str) -> Result<(Record, StoredGame), ApiError> {
-    let record = store
+    let mut record = store
         .load(code)
         .await
         .map_err(storage_error)?
         .ok_or_else(ApiError::game_not_found)?;
-    match StoredGame::decode(record.state.clone()) {
+    match StoredGame::decode(std::mem::take(&mut record.state)) {
         Ok(stored) => Ok((record, stored)),
         Err(error) => {
-            // Journal : le message ne contient aucune donnée de la partie.
             eprintln!(
                 "état illisible pour la partie {}: {}",
                 record.id,
@@ -873,13 +834,13 @@ fn encode(stored: &StoredGame) -> Result<Value, ApiError> {
     stored.encode().map_err(|_| ApiError::internal())
 }
 
-/// Erreur de stockage → erreur HTTP. Le détail technique va au journal, jamais au navigateur.
+/// Erreur de stockage → erreur HTTP. Le détail technique va au journal, jamais au navigateur ; pour une erreur
+/// de base, seul le type d'erreur sqlx est journalisé, jamais les valeurs envoyées.
 fn storage_error(error: StoreError) -> ApiError {
     match error {
         StoreError::Conflict => ApiError::version_conflict(),
         StoreError::CodeTaken => ApiError::internal(),
         StoreError::Database(error) => {
-            // On ne journalise que le type d'erreur sqlx, pas les valeurs envoyées.
             eprintln!(
                 "erreur de base de données : {}",
                 database_error_kind(&error)

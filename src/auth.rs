@@ -43,22 +43,22 @@ pub fn hash_token(token: &str) -> String {
 }
 
 /// Comparaison en temps constant : le temps de réponse ne dépend pas du nombre de caractères
-/// identiques, ce qui empêche de deviner un hachage caractère par caractère.
+/// identiques, ce qui empêche de deviner un hachage caractère par caractère. `fold` parcourt tous
+/// les octets et accumule les différences, sans s'arrêter au premier écart.
 pub fn constant_time_eq(a: &str, b: &str) -> bool {
     if a.len() != b.len() {
         return false;
     }
-    // `fold` parcourt tous les octets et accumule les différences, sans s'arrêter au premier écart.
     a.bytes()
         .zip(b.bytes())
         .fold(0u8, |acc, (x, y)| acc | (x ^ y))
         == 0
 }
 
-/// Retrouve le joueur dont le hachage de jeton correspond à `token`.
+/// Retrouve le joueur dont le hachage de jeton correspond à `token`. Tous les hachages sont comparés
+/// (pas de sortie anticipée), pour un temps constant.
 pub fn find_player(token_hashes: &[String], token: &str) -> Option<usize> {
     let hash = hash_token(token);
-    // On compare avec TOUS les hachages (pas de sortie anticipée) pour un temps constant.
     let mut found = None;
     for (player, stored) in token_hashes.iter().enumerate() {
         if constant_time_eq(stored, &hash) {
@@ -68,12 +68,11 @@ pub fn find_player(token_hashes: &[String], token: &str) -> Option<usize> {
     found
 }
 
-/// Nouveau code de partie, par exemple `K7MPQX`.
+/// Nouveau code de partie, par exemple `K7MPQX`. L'alphabet a 32 symboles : garder les 5 bits de poids
+/// faible (`& 31`) d'un octet aléatoire donne un symbole uniforme, sans le biais qu'aurait un modulo.
 pub fn generate_code() -> Result<String, ApiError> {
     let mut bytes = [0u8; GAME_CODE_LENGTH];
     fill_random(&mut bytes)?;
-    // L'alphabet a 32 symboles : garder les 5 bits de poids faible (`& 31`) donne un symbole
-    // uniforme, sans le biais qu'aurait un modulo avec une autre taille d'alphabet.
     Ok(bytes
         .iter()
         .map(|b| GAME_CODE_ALPHABET[(b & 31) as usize] as char)

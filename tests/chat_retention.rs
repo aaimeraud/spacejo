@@ -5,19 +5,19 @@ mod common;
 
 use std::time::Duration;
 
-use common::{create, join};
+use common::{create, join, memory, state};
 use serde_json::{Value, json};
+use spacejo_api::Store;
 use spacejo_api::handlers::{CHAT_KEPT_AFTER_GAME_OVER, GAME_KEPT_WHEN_IDLE};
-use spacejo_api::{MemoryStore, Store};
 
 /// État minimal d'une partie dans la phase `phase` (seul le nom de la phase compte pour l'effacement).
-fn state(phase: &str) -> Value {
+fn state_in(phase: &str) -> Value {
     json!({ "game": { "phase": phase } })
 }
 
 /// Une partie dans la phase `phase`, avec deux messages dont un a une réaction. Renvoie son identifiant.
 async fn game_with_chat(store: &Store, code: &str, phase: &str) -> i64 {
-    let record = store.insert(code, &state(phase), false).await.unwrap();
+    let record = store.insert(code, &state_in(phase), false).await.unwrap();
     let first = store
         .insert_message(record.id, 0, "Alice", "Bonne partie")
         .await
@@ -37,36 +37,34 @@ async fn count(store: &Store, game: i64) -> usize {
     store.messages(game, 0, 100).await.unwrap().len()
 }
 
+/// Juste après la fin, on peut encore se dire « bien joué » sur l'écran de fin ; une partie en cours garde son
+/// chat.
 #[tokio::test]
 async fn the_chat_of_a_finished_game_is_erased_after_a_short_delay() {
-    let memory = MemoryStore::new();
-    let store = Store::Memory(memory.clone());
+    let (store, memory) = memory();
     let over = game_with_chat(&store, "K7MPQX", "GameOver").await;
     let playing = game_with_chat(&store, "ABCDEF", "InitialReveal").await;
 
-    // Juste après la fin : on peut encore se dire « bien joué » sur l'écran de fin.
     assert_eq!(store.purge_chats().await.unwrap(), 0);
     assert_eq!(count(&store, over).await, 2);
 
     memory.advance(CHAT_KEPT_AFTER_GAME_OVER + Duration::from_secs(1));
     assert_eq!(store.purge_chats().await.unwrap(), 2, "les deux messages");
     assert_eq!(count(&store, over).await, 0);
-    // Une partie en cours garde son chat.
     assert_eq!(count(&store, playing).await, 2);
 }
 
+/// Une autre partie, toute récente, n'est pas touchée.
 #[tokio::test]
 async fn a_game_idle_for_a_day_is_deleted_with_its_chat() {
-    let memory = MemoryStore::new();
-    let store = Store::Memory(memory.clone());
+    let (store, memory) = memory();
     let game = game_with_chat(&store, "K7MPQX", "InitialReveal").await;
-    store.touch(game, 0).await.unwrap();
+    store.touch_presence(game, 0).await.unwrap();
     memory.advance(GAME_KEPT_WHEN_IDLE - Duration::from_secs(60));
     assert_eq!(store.purge_games().await.unwrap(), 0);
     assert!(store.load("K7MPQX").await.unwrap().is_some());
 
     memory.advance(Duration::from_secs(120));
-    // Une autre partie, toute récente, n'est pas touchée.
     let recent = game_with_chat(&store, "ABCDEF", "Lobby").await;
     assert_eq!(store.purge_games().await.unwrap(), 1);
     assert!(
@@ -82,17 +80,16 @@ async fn a_game_idle_for_a_day_is_deleted_with_its_chat() {
     assert_eq!(count(&store, recent).await, 2);
 }
 
+/// Un numéro déjà donné n'est jamais redonné : un navigateur ne confond pas deux messages.
 #[tokio::test]
 async fn message_numbers_keep_growing_after_an_erasure() {
-    let memory = MemoryStore::new();
-    let store = Store::Memory(memory.clone());
+    let (store, memory) = memory();
     let old = game_with_chat(&store, "K7MPQX", "GameOver").await;
     memory.advance(CHAT_KEPT_AFTER_GAME_OVER + Duration::from_secs(1));
     store.purge_chats().await.unwrap();
     let _ = old;
-    // Un numéro déjà donné n'est jamais redonné : un navigateur ne confond pas deux messages.
     let record = store
-        .insert("ABCDEF", &state("Lobby"), false)
+        .insert("ABCDEF", &state_in("Lobby"), false)
         .await
         .unwrap();
     let message = store
@@ -103,24 +100,21 @@ async fn message_numbers_keep_growing_after_an_erasure() {
     assert!(message.reactions.is_empty());
 }
 
+/// Un autre joueur crée une partie : le ménage passe, et la partie d'Alice disparaît.
 #[tokio::test]
 async fn a_deleted_game_can_no_longer_be_read() {
-    let memory = MemoryStore::new();
-    let store = Store::Memory(memory.clone());
+    let (store, memory) = memory();
     let (alice, _) = create(&store, "Alice", None).await;
     memory.advance(GAME_KEPT_WHEN_IDLE + Duration::from_secs(1));
-    // Un autre joueur crée une partie : le ménage passe, la partie d'Alice disparaît.
     create(&store, "Zoé", None).await;
-    let response =
-        common::get_state(&store, &format!("code={}", alice.code), Some(&alice.token)).await;
+    let response = state(&store, &alice).await;
     assert_eq!(response.status, 404, "{:?}", response.body);
     assert_eq!(response.body["error"]["code"], "game_not_found");
 }
 
 #[tokio::test]
 async fn creating_or_joining_a_game_erases_the_old_chats() {
-    let memory = MemoryStore::new();
-    let store = Store::Memory(memory.clone());
+    let (store, memory) = memory();
     let over = game_with_chat(&store, "K7MPQX", "GameOver").await;
     memory.advance(CHAT_KEPT_AFTER_GAME_OVER + Duration::from_secs(1));
     let (alice, _) = create(&store, "Alice", None).await;
