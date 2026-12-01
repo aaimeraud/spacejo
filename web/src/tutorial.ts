@@ -1,10 +1,3 @@
-// Contenu du tutoriel pour les nouveaux joueurs. Il a trois sortes d'étapes :
-//  - « info » : du texte (et parfois un dessin), lu ;
-//  - « play » : un geste à faire, sur la case, la pioche ou la défausse entourée ;
-//  - « bot » : un coup de Aatish, un ami automatisé, joué à la place du joueur.
-// La donne et les coups sont fixes, pour que la démonstration soit la même à chaque fois. Les règles suivent
-// docs/RULES.md (réglages par défaut). Le moteur qui applique ces gestes est dans `game/tutorialGame.ts`.
-import { CARD_MAX_VALUE, CARD_MIN_VALUE } from "./config";
 import { applyAction, initialState, type TutorialAction, type TutorialState, type Who } from "./game/tutorialGame";
 import { OFFICIAL_RULES } from "./rulesInfo";
 
@@ -46,11 +39,8 @@ export interface BotStep {
   narration: string[];
 }
 
+/** Étape du tutoriel : du texte à lire (`info`), un geste à faire (`play`) ou un coup de Aatish (`bot`). */
 export type TutorialStep = InfoStep | PlayStep | BotStep;
-
-/** Plus petite et plus grande valeur d'une carte (docs/RULES.md, « Cartes »). */
-export const TUTORIAL_MIN_CARD = CARD_MIN_VALUE;
-export const TUTORIAL_MAX_CARD = CARD_MAX_VALUE;
 
 const END_SCORE = OFFICIAL_RULES.end_score;
 
@@ -94,6 +84,8 @@ export function stateBeforeStep(steps: TutorialStep[], index: number): TutorialS
   return state;
 }
 
+/** Le scénario du tutoriel. La donne et les coups sont fixes, pour que la démonstration soit la même à chaque fois ;
+ * les règles suivent docs/RULES.md (réglages par défaut), appliquées par `game/tutorialGame.ts`. */
 export const TUTORIAL_STEPS: TutorialStep[] = [
   {
     kind: "info",
@@ -130,7 +122,6 @@ export const TUTORIAL_STEPS: TutorialStep[] = [
       "La case à cliquer est entourée en pointillés. Si vous cliquez ailleurs, un message vous le signale : rien n'est perdu.",
     ],
   },
-  // Mise en place : vous retournez deux cartes de la colonne 2, puis Aatish retourne les siennes.
   {
     kind: "play",
     title: "Mise en place : retournez une carte",
@@ -165,7 +156,6 @@ export const TUTORIAL_STEPS: TutorialStep[] = [
       "La carte prise doit ensuite être échangée avec une carte de votre grille. Une carte piochée peut aussi être défaussée : vous retournez alors une carte cachée.",
     ],
   },
-  // Premier tour : piocher un 6, puis l'échanger contre la carte du coin en haut à gauche.
   {
     kind: "play",
     title: "Piocher",
@@ -192,7 +182,6 @@ export const TUTORIAL_STEPS: TutorialStep[] = [
       "Au lieu de le garder, Aatish retourne une de ses cartes cachées : un 5.",
     ],
   },
-  // Défausser : vous piochez un 7, qui ne vous plaît pas, puis vous le défaussez en retournant une carte cachée.
   {
     kind: "play",
     title: "Piocher, puis défausser",
@@ -219,7 +208,6 @@ export const TUTORIAL_STEPS: TutorialStep[] = [
       "La carte remplacée, un 4, part sur la défausse, face visible.",
     ],
   },
-  // Prendre la défausse : vous prenez le 4 visible et l'échangez contre votre 11 caché.
   {
     kind: "play",
     title: "Prendre la défausse",
@@ -246,7 +234,6 @@ export const TUTORIAL_STEPS: TutorialStep[] = [
       "Aatish retourne une carte cachée : un 0.",
     ],
   },
-  // Colonne identique : vous piochez un 9, qui fait trois 9 dans la colonne 2.
   {
     kind: "play",
     title: "Piocher le troisième 9",

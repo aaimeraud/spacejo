@@ -1,5 +1,3 @@
-// Bas de l'accueil : dernière version publiée (tag de la release) et dernier commit de `main`, lus sur GitHub
-// (github.ts). Chaque élément est un lien vers sa page GitHub ; rien ne s'affiche tant que GitHub n'a pas répondu.
 import { GitCommitHorizontal, Tag } from "lucide-react";
 import { useEffect, useState } from "react";
 import { loadRepoStatus, type RepoStatus } from "../github";
@@ -14,6 +12,8 @@ function browserStorage(): KeyValueStorage {
   }
 }
 
+/** Bas de l'accueil : dernière version publiée et dernier commit de `main`, chacun lien vers sa page GitHub. Rien ne
+ * s'affiche tant que GitHub n'a pas répondu. */
 export function RepoTrackers() {
   const [status, setStatus] = useState<RepoStatus | null>(null);
 

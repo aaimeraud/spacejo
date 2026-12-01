@@ -1,6 +1,3 @@
-// Carte en relief (CSS 3D, dessin original). Deux faces : le dos (marque « S ») et la face visible. Retourner
-// une carte, c'est faire pivoter l'ensemble de 180° autour de l'axe vertical (classe `is-up`).
-// La valeur est toujours écrite en chiffres ; la couleur n'est qu'un repère supplémentaire.
 import { Heart } from "lucide-react";
 import type { PublicSlot } from "../api/types";
 import type { PlayerTheme } from "../config";
@@ -15,6 +12,7 @@ export function valueTone(value: number): string {
   return "tone-high";
 }
 
+/** Taille d'une carte. */
 export type CardSize = "sm" | "md" | "lg";
 
 interface Props {
@@ -24,6 +22,10 @@ interface Props {
   theme?: PlayerTheme | null;
 }
 
+/** Carte en relief (CSS 3D, dessin original) : le dos et la face visible. La retourner, c'est faire pivoter l'ensemble
+ * de 180° (classe `is-up`). La valeur est toujours écrite en chiffres : la couleur n'est qu'un repère en plus. La face
+ * a pour `key` sa valeur : une carte visible remplacée par une autre rejoue son animation d'apparition. La face
+ * d'une carte d'un joueur thématisé prend aussi les couleurs du thème. */
 export function Card3D({ slot, size = "md", theme = null }: Props) {
   const themed = cardThemeProps(theme);
   const faceUp = slot.kind === "Visible";
@@ -35,10 +37,6 @@ export function Card3D({ slot, size = "md", theme = null }: Props) {
           {theme !== null ? <Heart className="card-heart" /> : <span className="card-star">S</span>}
         </span>
         {faceUp ? (
-          // `key` sur la valeur : quand une carte visible est remplacée par une autre, la face est
-          // recréée et rejoue son animation d'apparition.
-          // La face d'une carte d'un joueur thématisé prend aussi les couleurs du thème (fond, texte) :
-          // la valeur reste écrite en chiffres, donc lisible sans la couleur de la famille de valeur.
           <span
             key={slot.value}
             className={`card3d-face card3d-front ${valueTone(slot.value)}${themed.className}`}

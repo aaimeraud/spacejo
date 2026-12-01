@@ -32,9 +32,7 @@ describe("cartes de l'accueil", () => {
   });
 
   it("reste valide aux bornes du générateur", () => {
-    // `random` toujours à 0 : aucun échange, ce sont les premières valeurs.
     expect(randomHomeCards(() => 0)).toEqual([-2, -1, 0, 1, 2]);
-    // Presque 1 : on tire toujours la dernière place restante, sans sortir de la liste.
     const high = randomHomeCards(() => 0.999999);
     expect(new Set(high).size).toBe(HOME_CARD_COUNT);
     expect(high.every((card) => card >= CARD_MIN_VALUE && card <= CARD_MAX_VALUE)).toBe(true);

@@ -1,12 +1,9 @@
-// Chat de la partie : un bouton (avec le nombre de messages non lus) et un panneau posé sur le côté de l'écran
-// (en bas sur un téléphone). Le panneau ne bloque pas le jeu : on peut jouer pendant qu'il est ouvert.
-// Chaque message des autres est précédé de l'initiale de son auteur (l'« avatar ») ; sous chaque bulle, les
-// réactions (une par joueur), un bouton « Réagir », et un double tap / double clic sur la bulle pour le cœur.
 import { MessageCircle, Send, SmilePlus, X } from "lucide-react";
 import { useEffect, useId, useRef, useState, type FormEvent, type PointerEvent } from "react";
 import type { ChatMessage, ReactionName } from "../api/types";
 import { CHAT_REACTIONS, MAX_CHAT_CHARS, QUICK_REACTION } from "../config";
-import { initial, isDoubleTap, lastMessageId, myReaction, nextReaction, reactionGroups } from "../game/chat";
+import { isDoubleTap, lastMessageId, myReaction, nextReaction, reactionGroups } from "../game/chat";
+import { initial } from "../game/players";
 
 /** Bouton d'ouverture du chat. Le nombre de non-lus est écrit en chiffres (pas seulement une pastille de couleur). */
 export function ChatButton({ unread, onClick }: { unread: number; onClick: () => void }) {
@@ -37,20 +34,24 @@ interface PanelProps {
   onClose: () => void;
 }
 
+/** Panneau du chat, posé sur le côté de l'écran (en bas sur un téléphone) sans bloquer le jeu. Chaque message des
+ * autres est précédé de l'initiale de son auteur ; sous chaque bulle, les réactions (une par joueur) et un bouton
+ * « Réagir ». Un double tap sur la bulle pose le cœur : ce n'est qu'un raccourci, la bulle n'est pas un bouton, et
+ * « Réagir » fait la même chose au clavier et pour les lecteurs d'écran. `role="log"` annonce les nouveaux messages
+ * sans couper la lecture en cours. Le champ reçoit le focus à l'ouverture ; Échap ferme le sélecteur de réactions
+ * s'il est ouvert, sinon le panneau. La liste descend au dernier message quand un nouveau arrive, mais pas quand
+ * seules des réactions changent : on garde en vue le message auquel on vient de réagir. */
 export function ChatPanel({ messages, me, nameOf, onSend, onReact, onClose }: PanelProps) {
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
-  // Message dont le sélecteur de réactions est ouvert (un seul à la fois).
   const [picking, setPicking] = useState<number | null>(null);
   const pickingRef = useRef<number | null>(null);
   pickingRef.current = picking;
-  // Dernier appui sur une bulle (message et instant), pour reconnaître un double tap.
   const lastTap = useRef<{ id: number; time: number } | null>(null);
   const titleId = useId();
   const list = useRef<HTMLOListElement>(null);
   const input = useRef<HTMLInputElement>(null);
 
-  // Le champ reçoit le focus à l'ouverture. Échap ferme le sélecteur de réactions s'il est ouvert, sinon le panneau.
   useEffect(() => {
     input.current?.focus();
     const onKey = (event: KeyboardEvent) => {
@@ -62,8 +63,6 @@ export function ChatPanel({ messages, me, nameOf, onSend, onReact, onClose }: Pa
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
-  // Toujours montrer le dernier message quand un nouveau arrive (pas quand seules les réactions changent : on ne
-  // perd pas de vue le message ancien auquel on vient de réagir).
   const newest = lastMessageId(messages);
   useEffect(() => {
     const element = list.current;
@@ -116,7 +115,6 @@ export function ChatPanel({ messages, me, nameOf, onSend, onReact, onClose }: Pa
           <X aria-hidden="true" />
         </button>
       </header>
-      {/* `role="log"` : les lecteurs d'écran annoncent les nouveaux messages, sans couper ce qu'ils lisent. */}
       <ol className="chat-messages" ref={list} role="log" aria-live="polite" aria-label="Messages">
         {messages.length === 0 && <li className="note chat-empty">Aucun message pour l'instant. Dites bonjour !</li>}
         {messages.map((message) => {
@@ -132,8 +130,6 @@ export function ChatPanel({ messages, me, nameOf, onSend, onReact, onClose }: Pa
                 </span>
               )}
               <div className="chat-body">
-                {/* La bulle n'est pas un bouton : le double tap est un raccourci, le bouton « Réagir » fait la même chose
-                    au clavier et pour les lecteurs d'écran. */}
                 <div
                   className="chat-bubble"
                   onPointerUp={(event) => tap(message, event)}

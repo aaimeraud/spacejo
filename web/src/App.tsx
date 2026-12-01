@@ -1,29 +1,19 @@
-// Application : choisit l'écran selon la session et la phase, et tient l'état reçu du serveur.
-// Le serveur est autoritaire : on n'envoie que des intentions et on affiche la vue renvoyée.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, SpaceJoApi } from "./api/client";
 import { listenGameEvents } from "./api/events";
 import { pollInterval } from "./polling";
-import type {
-  Action,
-  ChatMessage,
-  GameView,
-  PresenceEntry,
-  PresenceInfo,
-  ReactionName,
-  Rules,
-  Waiting,
-} from "./api/types";
+import type { Action, ChatMessage, GameView, JoinedResponse, PresenceInfo, ReactionName, Rules } from "./api/types";
 import { MAX_REVEAL_RETRIES, NOTICE_DURATION_MS } from "./config";
-import { lastMessageId, mergeMessages } from "./game/chat";
+import { lastMessageId, mergeMessages, sameMessages } from "./game/chat";
 import { departureNotices, leftBehind } from "./game/departures";
-import { slotAction } from "./game/logic";
+import { samePresenceInfo, slotAction } from "./game/logic";
 import { codeFromSearch } from "./invite";
 import { retryOnConflict } from "./retry";
 import { GameBoard } from "./components/GameBoard";
 import { playerThemeFor, screenThemeProps } from "./game/cardTheme";
 import { Home } from "./components/Home";
 import { Lobby } from "./components/Lobby";
+import { Toast } from "./components/Toast";
 import {
   clearSession,
   forgetSession,
@@ -31,6 +21,7 @@ import {
   loadSession,
   rememberSession,
   saveSession,
+  toSession,
   type KnownSession,
   type Session,
 } from "./session";
@@ -47,45 +38,43 @@ function initialSession(): Session | null {
   if (current !== null || inviteCode === null) return current;
   const known = knownSessions(window.localStorage).find((s) => s.code === inviteCode);
   if (known === undefined) return null;
-  const resumed = { code: known.code, token: known.token, playerId: known.playerId };
+  const resumed = toSession(known);
   saveSession(window.sessionStorage, resumed);
   return resumed;
 }
 
+/** Présence, attente d'un absent et visibilité : reçues ensemble à chaque réponse qui donne l'état. */
+const NO_PRESENCE: PresenceInfo = { presence: [], waiting: null, public: false };
+
+/** Application : choisit l'écran selon la session et la phase, et tient l'état reçu du serveur (qui est autoritaire :
+ * on n'envoie que des intentions et on affiche la vue renvoyée).
+ * - Le code d'un lien d'invitation ne sert qu'une fois : il est retiré de l'adresse, pour qu'un rechargement ou un
+ *   retour à l'accueil ne rouvre pas la jonction, et oublié dès qu'on entre dans une partie ou qu'on la quitte.
+ * - Le serveur est réveillé dès l'ouverture : l'hébergement gratuit l'endort après 15 minutes sans requête et le
+ *   réveil prend environ une minute ; il démarre ainsi pendant qu'on lit l'accueil plutôt qu'au clic sur « Créer ».
+ * - La version, la phase et les messages connus sont aussi gardés dans des références : le polling et les actions
+ *   les lisent sans être relancés à chaque changement. La dernière vue sert à repérer les départs entre deux vues.
+ * - L'écran courant est mis à l'échelle pour occuper exactement la fenêtre, sans défilement ni barre de navigation. */
+
 export function App() {
   const [session, setSession] = useState<Session | null>(initialSession);
-  // Le code d'invitation ne sert qu'une fois : on le retire de l'adresse, pour qu'un rechargement ou un
-  // retour à l'accueil ne rouvre pas la jonction.
   useEffect(() => {
     if (inviteCode !== null) window.history.replaceState(null, "", window.location.pathname);
   }, []);
-  // Code d'invitation pas encore utilisé : oublié dès qu'on entre dans une partie ou qu'on la quitte.
   const [pendingInvite, setPendingInvite] = useState<string | null>(inviteCode);
-  const [isPublic, setIsPublic] = useState(false);
-  // Message d'information passager (« X a abandonné la partie »), distinct des erreurs.
   const [notice, setNotice] = useState<string | null>(null);
-  // Messages du chat de la partie, et leur copie dans une référence (lue par les relectures, sans relancer le polling).
   const [chat, setChat] = useState<ChatMessage[]>([]);
   const chatRef = useRef<ChatMessage[]>([]);
-  // Dernière vue reçue, pour repérer les départs entre deux vues (game/departures.ts).
   const lastViewRef = useRef<GameView | null>(null);
   const [view, setView] = useState<GameView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [presence, setPresence] = useState<PresenceEntry[]>([]);
-  const [waiting, setWaiting] = useState<Waiting | null>(null);
-  // Parties mémorisées sur cet appareil, proposées à la reprise sur l'accueil.
+  const [presenceInfo, setPresenceInfo] = useState<PresenceInfo>(NO_PRESENCE);
   const [resumable, setResumable] = useState<KnownSession[]>(() => knownSessions(window.localStorage));
-  // La version connue est lue par le polling et par les actions : une référence évite de
-  // relancer le polling à chaque changement.
   const versionRef = useRef<number | null>(null);
-  // Phase connue, pour régler le rythme du polling sans le relancer à chaque changement de vue.
   const phaseRef = useRef<GameView["phase"] | null>(null);
   phaseRef.current = view?.phase ?? null;
 
-  // Réveil du serveur dès l'ouverture : l'hébergement gratuit (Render) l'endort après 15 minutes sans
-  // requête, et le réveil prend environ une minute. Ainsi, il démarre pendant qu'on lit l'accueil et qu'on
-  // tape son nom, plutôt qu'au clic sur « Créer la partie ». Un échec ici est sans importance.
   useEffect(() => {
     api.health().catch(() => undefined);
   }, []);
@@ -104,20 +93,19 @@ export function App() {
     setSession(null);
     setView(null);
     setError(null);
-    setPresence([]);
-    setWaiting(null);
+    setPresenceInfo(NO_PRESENCE);
     setResumable(knownSessions(window.localStorage));
   }, []);
 
+  /** Garde l'objet précédent quand rien n'a changé : le polling renvoie ces informations à chaque lecture. */
   const applyPresence = useCallback((info: PresenceInfo) => {
-    setPresence(info.presence);
-    setWaiting(info.waiting);
-    setIsPublic(info.public);
+    const next = { presence: info.presence, waiting: info.waiting, public: info.public };
+    setPresenceInfo((previous) => (samePresenceInfo(previous, next) ? previous : next));
   }, []);
 
+  /** Applique une vue reçue. Si la manche suivante a commencé sans moi (pas de vote), retour à l'accueil. */
   const applyResponse = useCallback(
     (version: number, next: GameView, info: PresenceInfo) => {
-      // La manche suivante a commencé sans moi (pas de vote) : retour à l'accueil, avec un mot d'explication.
       if (leftBehind(lastViewRef.current, next)) {
         leave(true);
         setNotice("La manche suivante a commencé sans vous : vous n'aviez pas voté pour la jouer.");
@@ -133,24 +121,25 @@ export function App() {
     [applyPresence, leave],
   );
 
-  /** Ajoute des messages du chat à ceux déjà connus. */
+  /** Ajoute des messages du chat à ceux déjà connus ; sans nouveauté, ni copie ni nouveau rendu. */
   const addMessages = useCallback((incoming: ChatMessage[]) => {
     if (incoming.length === 0) return;
-    chatRef.current = mergeMessages(chatRef.current, incoming);
-    setChat(chatRef.current);
+    const merged = mergeMessages(chatRef.current, incoming);
+    if (sameMessages(merged, chatRef.current)) return;
+    chatRef.current = merged;
+    setChat(merged);
   }, []);
 
   /** Relit les messages du chat plus récents que le dernier connu, ou les 50 derniers avec `all` (pour voir les
-   * réactions des messages déjà connus). Un échec est sans gravité (on réessaiera). */
+   * réactions des messages déjà connus). Un échec est sans gravité : le polling de l'état s'occupe du réseau ou
+   * d'une partie disparue, et la lecture suivante rattrapera les messages. */
   const readChat = useCallback(
     async (current: Session, all = false) => {
-      try {
-        const after = all ? 0 : lastMessageId(chatRef.current);
-        const response = await api.messages(current.code, current.token, after);
-        addMessages(response.messages);
-      } catch {
-        // Réseau ou partie disparue : le polling de l'état s'en occupe.
-      }
+      const after = all ? 0 : lastMessageId(chatRef.current);
+      await api.messages(current.code, current.token, after).then(
+        (response) => addMessages(response.messages),
+        () => undefined,
+      );
     },
     [addMessages],
   );
@@ -166,16 +155,17 @@ export function App() {
     [applyResponse, applyPresence],
   );
 
-  // Lecture de l'état tant qu'une session est ouverte :
-  // - aussitôt qu'un avis du serveur annonce une nouvelle version (api/events.ts) ;
-  // - et par polling, à un rythme qui dépend de la phase, de la visibilité de l'onglet et du flux d'avis
-  //   (polling.ts). Chaque lecture programme la suivante ; revenir sur l'onglet relit aussitôt.
+  /** Lecture de l'état et du chat tant qu'une session est ouverte : aussitôt qu'un avis du serveur l'annonce
+   * (api/events.ts), et par polling à un rythme qui dépend de la phase, de la visibilité de l'onglet et du flux d'avis
+   * (polling.ts). Une seule lecture à la fois : un avis arrivé pendant une lecture en relance une juste après. Sans
+   * flux d'avis (dont la toute première lecture), les messages du chat et leurs réactions sont relus avec l'état.
+   * Un jeton refusé (401) au cours d'une partie veut dire qu'on n'y a plus de place (retiré du salon, ou parti depuis
+   * un autre onglet) : retour à l'accueil. Un flux rouvert après une coupure relit tout pour rattraper l'écart. */
   useEffect(() => {
     if (session === null) return;
     let stopped = false;
     let timer: number | undefined;
     let live = false;
-    // Une seule lecture à la fois : un avis arrivé pendant une lecture en relance une juste après.
     let reading = false;
     let readAgain = false;
     const schedule = () => {
@@ -191,15 +181,11 @@ export function App() {
       }
       reading = true;
       try {
-        await refresh(session);
-        // Sans flux d'avis, les messages du chat (et leurs réactions) arrivent au rythme du polling.
-        if (!live) await readChat(session, true);
+        await Promise.all([refresh(session), live ? undefined : readChat(session, true)]);
         if (!stopped) setError((previous) => (previous?.startsWith("Connexion") ? null : previous));
       } catch (caught) {
         if (stopped) return;
         if (caught instanceof ApiError && (caught.status === 401 || caught.status === 404)) {
-          // Jeton refusé ou partie disparue : on revient à l'accueil et on l'oublie. Un jeton refusé au cours d'une
-          // partie veut dire que l'on n'y a plus de place (retiré du salon par l'hôte, ou parti depuis un autre onglet).
           leave(true);
           setError(
             caught.status === 401
@@ -232,7 +218,6 @@ export function App() {
       onReaction: () => void readChat(session, true),
       onLive: (open) => {
         live = open;
-        // Flux rouvert après une coupure : on rattrape ce qui a pu se passer entre-temps.
         if (open) void tick();
       },
     });
@@ -251,11 +236,6 @@ export function App() {
       document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [session, refresh, leave, readChat]);
-
-  // Historique du chat à l'ouverture d'une session (reprise d'une partie, rechargement de la page).
-  useEffect(() => {
-    if (session !== null) void readChat(session);
-  }, [session, readChat]);
 
   /** Envoie un message ; `true` s'il est parti. L'erreur (message refusé, trop de messages) s'affiche. */
   const onSend = async (text: string): Promise<boolean> => {
@@ -281,7 +261,8 @@ export function App() {
     }
   };
 
-  /** Exécute une requête d'écriture et gère les erreurs communes. */
+  /** Exécute une requête d'écriture et gère les erreurs communes. Un conflit (409) veut dire que l'écran était
+   * périmé : on relit l'état complet. */
   const run = useCallback(
     async (task: () => Promise<void>) => {
       setBusy(true);
@@ -291,7 +272,6 @@ export function App() {
       } catch (caught) {
         if (caught instanceof ApiError) {
           setError(caught.message);
-          // Conflit : l'écran était périmé, on relit l'état complet.
           if (caught.isConflict && session !== null) await refresh(session, true).catch(() => undefined);
         } else {
           setError("Erreur inattendue.");
@@ -303,22 +283,21 @@ export function App() {
     [refresh, session],
   );
 
-  // Le message d'information s'efface tout seul.
   useEffect(() => {
     if (notice === null) return;
     const timer = window.setTimeout(() => setNotice(null), NOTICE_DURATION_MS);
     return () => window.clearTimeout(timer);
   }, [notice]);
 
-  // Une partie terminée n'est plus proposée à la reprise.
   useEffect(() => {
     if (view?.phase === "GameOver" && session !== null) forgetSession(window.localStorage, session.code);
   }, [view?.phase, session]);
 
-  const startSession = (name: string, r: { code: string; token: string; player_id: number; version: number; view: GameView } & PresenceInfo) => {
+  /** Entre dans une partie créée ou rejointe. Elle est aussi mémorisée sur l'appareil, pour pouvoir y revenir après
+   * avoir fermé l'onglet. */
+  const startSession = (name: string, r: JoinedResponse) => {
     const created = { code: r.code, token: r.token, playerId: r.player_id };
     saveSession(window.sessionStorage, created);
-    // Mémorisée sur l'appareil : on pourra revenir dans la partie après avoir fermé l'onglet.
     rememberSession(window.localStorage, created, name, Date.now());
     applyResponse(r.version, r.view, r);
     setPendingInvite(null);
@@ -339,7 +318,7 @@ export function App() {
 
   /** Reprend une partie mémorisée : le polling recharge aussitôt la vue complète. */
   const onResume = (known: KnownSession) => {
-    const resumed = { code: known.code, token: known.token, playerId: known.playerId };
+    const resumed = toSession(known);
     saveSession(window.sessionStorage, resumed);
     versionRef.current = null;
     setSession(resumed);
@@ -359,13 +338,13 @@ export function App() {
   const onVisibilityChange = (publicGame: boolean) =>
     write((s, version) => api.setVisibility(s.code, s.token, version, publicGame));
   const onStart = () => write((s, version) => api.start(s.code, s.token, version));
+  /** Envoie un coup. Pendant la mise en place, tout le monde retourne en même temps, donc la version change souvent
+   * sous nos pieds (409) : on relit l'état et on rejoue, tant que cette carte peut encore être retournée. */
   const onAction = (action: Action) => {
     if (action.type !== "RevealInitial") {
       write((s, version) => api.act(s.code, s.token, version, action));
       return;
     }
-    // Retournement de mise en place : tout le monde retourne en même temps, donc la version change souvent sous
-    // nos pieds (409). On relit l'état et on rejoue, tant que cette carte peut encore être retournée.
     void run(async () => {
       if (session === null) return;
       const r = await retryOnConflict(
@@ -396,33 +375,14 @@ export function App() {
   };
   const onSkip = (player: number) => write((s, version) => api.skip(s.code, s.token, version, player));
 
-  // Thème de l'écran entier : seulement pour le joueur qui a un thème, sur son propre écran.
   const viewer = view?.players.find((player) => player.id === view?.me);
   const screen = screenThemeProps(viewer === undefined ? null : playerThemeFor(viewer.name));
 
   return (
-    // L'application occupe exactement l'écran : l'écran courant, mis à l'échelle pour tenir dans la place
-    // disponible (aucun défilement de la page). Pas de barre de navigation : il n'y a nulle part où aller ;
-    // le code de la partie et « Quitter » sont sur l'écran du salon et de la partie.
     <div className={`app${screen.className}`} style={screen.style}>
-
       <main className="app-main">
-        {notice !== null && (
-          <p className="toast toast-info" role="status">
-            {notice}
-            <button type="button" className="toast-close" onClick={() => setNotice(null)} aria-label="Fermer le message">
-              ×
-            </button>
-          </p>
-        )}
-        {error !== null && (
-          <p className="toast" role="alert">
-            {error}
-            <button type="button" className="toast-close" onClick={() => setError(null)} aria-label="Fermer le message">
-              ×
-            </button>
-          </p>
-        )}
+        {notice !== null && <Toast message={notice} info onClose={() => setNotice(null)} />}
+        {error !== null && <Toast message={error} onClose={() => setError(null)} />}
         {session === null && (
           <Home
             busy={busy}
@@ -443,9 +403,9 @@ export function App() {
           <Lobby
             view={view}
             code={session.code}
-            isPublic={isPublic}
+            isPublic={presenceInfo.public}
             busy={busy}
-            presence={presence}
+            presence={presenceInfo.presence}
             onRulesChange={onRulesChange}
             onVisibilityChange={onVisibilityChange}
             onKick={onKick}
@@ -458,8 +418,8 @@ export function App() {
             view={view}
             code={session.code}
             busy={busy}
-            presence={presence}
-            waiting={waiting}
+            presence={presenceInfo.presence}
+            waiting={presenceInfo.waiting}
             onAction={onAction}
             onSkip={onSkip}
             onLeave={onQuit}

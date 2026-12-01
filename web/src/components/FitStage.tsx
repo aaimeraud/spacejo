@@ -1,8 +1,6 @@
-// Scène à taille fixe, mise à l'échelle pour tenir exactement dans la place disponible : comme dans un jeu,
-// rien ne défile et tout reste visible, quelle que soit la taille de l'écran. Deux formats de référence :
-// paysage (ordinateur, tablette couchée) et portrait (téléphone).
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
+/** Format de référence : paysage (ordinateur, tablette couchée) ou portrait (téléphone). */
 export type Orientation = "landscape" | "portrait";
 
 interface Props {
@@ -17,11 +15,12 @@ interface Props {
 /** En dessous de ce rapport largeur / hauteur, on prend le format portrait. */
 const PORTRAIT_BELOW_RATIO = 0.9;
 
+/** Scène à taille fixe, mise à l'échelle pour tenir exactement dans la place disponible, remesurée à chaque
+ * changement de taille (rotation, fenêtre…) : comme dans un jeu, rien ne défile et tout reste visible. */
 export function FitStage({ landscape, portrait, children }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const [box, setBox] = useState({ width: 0, height: 0 });
 
-  // Mesure la place disponible, et la remesure à chaque changement de taille (rotation, fenêtre…).
   useLayoutEffect(() => {
     const element = host.current;
     if (element === null) return;

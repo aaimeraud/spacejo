@@ -48,8 +48,7 @@ describe("tutoriel : contenu", () => {
     expect(allText(TUTORIAL_STEPS)).toContain(`${OFFICIAL_RULES.end_score} points`);
   });
 
-  it("n'écrit pas de pronom masculin ou féminin pour Aatish", () => {
-    // Aatish est un personnage fictif : les textes le désignent par son nom pour éviter tout genre imposé.
+  it("n'impose pas de genre à Aatish, personnage fictif : ni « il » ni « elle »", () => {
     const text = allText(TUTORIAL_STEPS);
     expect(text).not.toMatch(/Aatish[^.]*\b(il|elle)\b/);
   });
@@ -64,8 +63,7 @@ describe("tutoriel : scénario joué", () => {
     expect(JSON.stringify(finalState())).toBe(JSON.stringify(finalState()));
   });
 
-  it("fait commencer le joueur avec le plus gros total de mise en place", () => {
-    // Juste après le coup de Aatish, les deux totaux visibles doivent confirmer ce que le texte annonce : 18 contre 3.
+  it("fait commencer le joueur avec le plus gros total de mise en place, comme le texte l'annonce", () => {
     const index = TUTORIAL_STEPS.findIndex((step) => step.kind === "bot");
     const state = stateBeforeStep(TUTORIAL_STEPS, index + 1);
     const total = (who: "me" | "bot") =>

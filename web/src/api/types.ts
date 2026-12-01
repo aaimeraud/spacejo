@@ -1,5 +1,3 @@
-// Types de l'API, écrits d'après docs/CONTRACT.md (la référence commune du front et du back).
-
 export type PenaltyRule = "DoubleUnlessStrictlyLowest" | "DoubleOnlyIfBeaten" | "Disabled";
 export type PenaltyScope = "RoundTotal" | "PositiveCardsOnly";
 export type FirstPlayerTie = "JoinOrder" | "Random";
@@ -8,6 +6,7 @@ export type EmptyPile = "ReshuffleDiscard" | "EndRound";
 export type EndTie = "SharedVictory" | "ExtraRound";
 export type DeckSize = "Full" | "Reduced";
 
+/** Réglages d'une partie. Les types de ce fichier suivent docs/CONTRACT.md, référence commune du front et du back. */
 export interface Rules {
   penalty: PenaltyRule;
   penalty_scope: PenaltyScope;
@@ -146,7 +145,6 @@ export interface PublicGamesResponse {
   games: PublicGame[];
 }
 
-/** Un message du chat d'une partie. */
 /** Nom d'une réaction (liste fermée `CHAT_REACTIONS` de l'API ; l'emoji est choisi par l'interface). */
 export type ReactionName = "heart" | "thumbs_up" | "laugh" | "wow" | "sad" | "pray";
 
@@ -156,6 +154,7 @@ export interface ChatReaction {
   reaction: ReactionName;
 }
 
+/** Un message du chat d'une partie. */
 export interface ChatMessage {
   /** Numéro croissant, donné par le serveur. */
   id: number;

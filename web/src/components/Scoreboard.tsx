@@ -1,6 +1,8 @@
-// Tableau des scores : scores de chaque manche et totaux, tels que calculés par le serveur.
 import type { GameView } from "../api/types";
+import { eliminationLabel } from "../game/logic";
 
+/** Tableau des scores de chaque manche et des totaux, tels que calculés par le serveur. Un joueur éliminé n'a plus de
+ * score dans les manches suivantes (tiret). */
 export function Scoreboard({ view }: { view: GameView }) {
   return (
     <table className="scoreboard">
@@ -20,7 +22,6 @@ export function Scoreboard({ view }: { view: GameView }) {
           <tr key={round.round}>
             <th scope="row">{round.round}</th>
             {view.players.map((player) => {
-              // Un joueur éliminé n'a plus de score dans les manches suivantes.
               const score = round.scores.find((s) => s.player === player.id);
               if (score === undefined) return <td key={player.id}>—</td>;
               return (
@@ -46,7 +47,7 @@ export function Scoreboard({ view }: { view: GameView }) {
             <td key={player.id}>
               <strong>{player.total_score}</strong>
               {player.eliminated && (
-                <span className="note"> · {player.abandoned ? "a abandonné" : "éliminé"}</span>
+                <span className="note"> · {eliminationLabel(player)}</span>
               )}
             </td>
           ))}

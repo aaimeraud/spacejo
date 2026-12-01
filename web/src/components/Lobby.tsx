@@ -1,5 +1,3 @@
-// Salon : code, lien d'invitation et son code QR à partager, visibilité (privée ou publique, modifiable par l'hôte), joueurs (jusqu'à 10), règles actives. L'hôte modifie les règles avec le même
-// parcours pas à pas qu'à la création (dans une fenêtre), puis lance la partie. Tout tient sur un écran.
 import {
   BookOpen,
   Copy,
@@ -17,7 +15,9 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import type { GameView, PresenceEntry, Rules } from "../api/types";
-import { MAX_PLAYERS } from "../config";
+import { MAX_PLAYERS, MIN_PLAYERS } from "../config";
+import { amHost, isConnected } from "../game/logic";
+import { initial } from "../game/players";
 import { inviteLink } from "../invite";
 import { FitStage } from "./FitStage";
 import { Modal } from "./Modal";
@@ -93,14 +93,14 @@ function RulesWizardModal({
 }
 
 /** Partage le lien d'invitation : feuille de partage du système quand elle existe (téléphone), sinon copie
- * dans le presse-papiers. Renvoie le message à afficher, ou `null` si l'utilisateur a annulé. */
+ * dans le presse-papiers (aussi après un échec du partage). Renvoie le message à afficher, ou `null` si
+ * l'utilisateur a annulé. */
 async function shareInvite(link: string): Promise<string | null> {
   if (typeof navigator.share === "function") {
     try {
       await navigator.share({ title: "SpaceJo", text: "Rejoignez ma partie de SpaceJo !", url: link });
       return "Lien partagé !";
     } catch (error) {
-      // Partage annulé par l'utilisateur : rien à signaler. Autre échec : on se rabat sur la copie.
       if (error instanceof DOMException && error.name === "AbortError") return null;
     }
   }
@@ -109,6 +109,8 @@ async function shareInvite(link: string): Promise<string | null> {
   return "Lien d'invitation copié !";
 }
 
+/** Salon : code, lien d'invitation et code QR à partager, visibilité, joueurs et règles actives. L'hôte modifie les
+ * règles avec le même parcours pas à pas qu'à la création, puis lance la partie. Tout tient sur un écran. */
 export function Lobby({
   view,
   code,
@@ -124,12 +126,11 @@ export function Lobby({
   const [editing, setEditing] = useState(false);
   const [showingQr, setShowingQr] = useState(false);
   const [explaining, setExplaining] = useState(false);
-  // Message après une copie ou un partage (`null` : consigne par défaut).
   const [copied, setCopied] = useState<string | null>(null);
   const link = inviteLink(window.location.origin, code);
-  const connected = (id: number) => presence.find((p) => p.player === id)?.connected ?? true;
-  const isHost = view.me === view.host;
-  const enoughPlayers = view.players.length >= 2;
+  const connected = (id: number) => isConnected(presence, id);
+  const isHost = amHost(view);
+  const enoughPlayers = view.players.length >= MIN_PLAYERS;
 
   return (
     <>
@@ -196,7 +197,6 @@ export function Lobby({
               </h2>
               <ul className="player-chips">
                 {view.players.map((player) => {
-                  // Le carré du joueur prend les couleurs de son thème (vu par tous, comme sur la table).
                   const themed = cardThemeProps(playerThemeFor(player.name));
                   return (
                   <li
@@ -205,7 +205,7 @@ export function Lobby({
                     style={themed.style}
                   >
                     <span className="badge-avatar" aria-hidden="true">
-                      {player.name.slice(0, 1).toUpperCase()}
+                      {initial(player.name)}
                     </span>
                     <span className="player-chip-name">
                       {player.name}
@@ -243,7 +243,7 @@ export function Lobby({
                     <button type="button" className="primary big" onClick={onStart} disabled={busy || !enoughPlayers}>
                       <Play aria-hidden="true" /> Lancer la partie
                     </button>
-                    {!enoughPlayers && <p className="note">Il faut au moins 2 joueurs.</p>}
+                    {!enoughPlayers && <p className="note">Il faut au moins {MIN_PLAYERS} joueurs.</p>}
                   </>
                 ) : (
                   <p className="note">En attente du lancement par l'hôte.</p>

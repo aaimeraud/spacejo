@@ -12,7 +12,6 @@ describe("code QR", () => {
 
   it("a les trois motifs de repérage dans les coins", () => {
     const size = matrix.length;
-    // Coin haut gauche d'un motif : bord sombre de 7 cases, puis un anneau clair, puis un carré sombre au centre.
     for (const [top, left] of [
       [0, 0],
       [0, size - 7],

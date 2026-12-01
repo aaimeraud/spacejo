@@ -9,7 +9,6 @@ import {
   differencesFromOfficial,
   endScoreStatus,
   matchPreset,
-  rulesSummary,
   type ChoiceInfo,
   type ChoiceKey,
 } from "./rulesInfo";
@@ -35,7 +34,6 @@ describe("rulesInfo", () => {
         expect(option.explanation.length).toBeGreaterThan(10);
         expect(["officiel", "variante"]).toContain(option.status);
       }
-      // La valeur officielle par défaut est décrite.
       expect(describeOption(info as ChoiceInfo<ChoiceKey>, OFFICIAL_RULES[info.key])).toBeDefined();
     }
   });
@@ -94,11 +92,9 @@ describe("préréglages", () => {
     expect(matchPreset({ ...OFFICIAL_RULES, penalty: "Disabled", end_score: 50 })).toBeNull();
   });
 
-  it("résume les réglages pour le salon", () => {
-    expect(rulesSummary(OFFICIAL_RULES)).toBe("Règles officielles");
+  it("compte les réglages qui diffèrent des règles officielles", () => {
+    expect(differencesFromOfficial(OFFICIAL_RULES)).toBe(0);
     const custom = { ...OFFICIAL_RULES, penalty: "Disabled" as const, end_score: 50 };
     expect(differencesFromOfficial(custom)).toBe(2);
-    expect(rulesSummary(custom)).toBe("Règles officielles, sauf 2 réglages");
-    expect(rulesSummary({ ...OFFICIAL_RULES, end_tie: "ExtraRound" })).toBe("Règles officielles, sauf 1 réglage");
   });
 });

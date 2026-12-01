@@ -1,8 +1,8 @@
-// Bouton qui bascule entre le thème clair et le thème sombre ; le choix est gardé sur cet appareil.
 import { Moon, Sun } from "lucide-react";
 import { useState } from "react";
 import { applyTheme, currentTheme, saveTheme } from "../theme";
 
+/** Bouton qui bascule entre le thème clair et le thème sombre ; le choix est gardé sur cet appareil. */
 export function ThemeToggle() {
   const [theme, setTheme] = useState(currentTheme);
   const next = theme === "dark" ? "light" : "dark";

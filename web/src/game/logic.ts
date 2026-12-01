@@ -1,11 +1,10 @@
-// Aide à l'interface : quelle action envoie un clic, et quelle consigne afficher.
-// Ces fonctions ne calculent AUCUN score et ne décident d'aucune règle : le serveur valide tout
-// et renvoie une erreur claire si l'action est refusée.
-import type { Action, GameView, PlayerView, PublicSlot } from "../api/types";
+import type { Action, GameView, PlayerView, PresenceEntry, PresenceInfo, PublicSlot } from "../api/types";
+import { INITIAL_REVEALS } from "../config";
 
 /** Ce que fait un clic sur une carte de sa grille, quand on a une carte de la pioche en main. */
 export type HeldMode = "swap" | "reveal";
 
+/** Case (colonne, ligne) de la grille d'un joueur, ou `undefined` (case absente ou colonne retirée). */
 export function slotAt(
   player: PlayerView,
   column: number,
@@ -16,26 +15,65 @@ export function slotAt(
   return col.slots[row];
 }
 
+/** Est-ce mon tour pendant la phase de jeu ? */
 export function isMyTurn(view: GameView): boolean {
   return view.phase === "Playing" && view.current_player === view.me;
 }
 
 /** La partie attend-elle un geste de MOI ? Sert à l'indicateur « À vous de jouer » (issue #16) : il doit aussi
- * s'allumer pendant la mise en place, où chacun retourne ses 2 cartes sans ordre de tour. */
+ * s'allumer pendant la mise en place, où chacun retourne ses cartes sans ordre de tour. */
 export function awaitingMe(view: GameView): boolean {
   const me = view.players[view.me];
   if (me === undefined || me.eliminated) return false;
-  if (view.phase === "InitialReveal") return me.initial_reveals < 2;
+  if (view.phase === "InitialReveal") return me.initial_reveals < INITIAL_REVEALS;
   return isMyTurn(view);
 }
 
+/** Suis-je l'hôte de la partie ? */
+export function amHost(view: GameView): boolean {
+  return view.me === view.host;
+}
+
+/** Le joueur `id` est-il connecté ? Sans information de présence, on le suppose connecté. */
+export function isConnected(presence: PresenceEntry[], id: number): boolean {
+  return presence.find((entry) => entry.player === id)?.connected ?? true;
+}
+
+/** Les deux réponses donnent-elles la même présence, la même attente et la même visibilité ? Le polling renvoie ces
+ * informations à chaque lecture : les garder telles quelles quand rien n'a changé évite un rendu inutile. */
+export function samePresenceInfo(a: PresenceInfo, b: PresenceInfo): boolean {
+  const sameWaiting =
+    a.waiting === b.waiting ||
+    (a.waiting !== null &&
+      b.waiting !== null &&
+      a.waiting.player === b.waiting.player &&
+      a.waiting.seconds_left === b.waiting.seconds_left &&
+      a.waiting.missed_turns === b.waiting.missed_turns &&
+      a.waiting.max_missed_turns === b.waiting.max_missed_turns);
+  return (
+    a.public === b.public &&
+    sameWaiting &&
+    a.presence.length === b.presence.length &&
+    a.presence.every(
+      (entry, i) => entry.player === b.presence[i]?.player && entry.connected === b.presence[i]?.connected,
+    )
+  );
+}
+
+/** Pourquoi un joueur éliminé ne joue plus : il a abandonné, ou il a manqué trop de tours. */
+export function eliminationLabel(player: PlayerView): string {
+  return player.abandoned ? "a abandonné" : "éliminé";
+}
+
+/** Nom d'un joueur (vide pour `null`, « Joueur N » s'il est inconnu). */
 export function playerName(view: GameView, id: number | null): string {
   if (id === null) return "";
   return view.players[id]?.name ?? `Joueur ${id + 1}`;
 }
 
 /** Action envoyée par un clic sur la case (colonne, ligne) de SA grille, ou `null` si ce clic ne
- * correspond à rien dans la situation actuelle. */
+ * correspond à rien dans la situation actuelle. Ces aides ne calculent aucun score et ne décident d'aucune règle :
+ * le serveur valide tout et renvoie une erreur claire si l'action est refusée. */
 export function slotAction(
   view: GameView,
   mode: HeldMode,
@@ -47,7 +85,7 @@ export function slotAction(
   const slot = slotAt(me, column, row);
   if (slot === undefined) return null;
   if (view.phase === "InitialReveal") {
-    if (me.initial_reveals >= 2 || slot.kind !== "Hidden") return null;
+    if (me.initial_reveals >= INITIAL_REVEALS || slot.kind !== "Hidden") return null;
     return { type: "RevealInitial", column, row };
   }
   if (!isMyTurn(view) || view.held === null) return null;
@@ -64,11 +102,11 @@ export function hint(view: GameView, mode: HeldMode): string {
   const me = view.players[view.me];
   switch (view.phase) {
     case "Lobby":
-      return view.me === view.host
+      return amHost(view)
         ? "Attendez les autres joueurs, puis lancez la partie."
         : "En attente du lancement par l'hôte.";
     case "InitialReveal": {
-      const left = 2 - (me?.initial_reveals ?? 0);
+      const left = INITIAL_REVEALS - (me?.initial_reveals ?? 0);
       return left > 0
         ? `Retournez ${left} carte${left > 1 ? "s" : ""} de votre grille.`
         : "En attente des autres joueurs.";
@@ -122,6 +160,7 @@ export function nextRoundStatus(view: GameView): NextRoundStatus {
   return { role, votes, voters };
 }
 
+/** Consigne de fin de manche, selon ma place dans le vote. */
 function roundOverHint(view: GameView): string {
   switch (nextRoundStatus(view).role) {
     case "decider":

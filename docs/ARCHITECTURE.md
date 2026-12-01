@@ -184,15 +184,16 @@ intentions et affiche la vue reçue. Elle ne calcule aucun score (le tableau aff
 | `src/qr.ts` | matrice du code QR d'un texte (bibliothèque `qrcode-generator`), dessinée en SVG par `components/QrCode.tsx` |
 | `src/api/events.ts` | flux d'avis du serveur (`EventSource`) : nouvelle version → relecture immédiate |
 | `src/App.tsx` | session, polling, envoi des actions avec `expected_version`, choix de l'écran |
-| `src/components/` | `Home` (accueil et parcours pas à pas), `PublicGames` (liste des parties publiques de l'accueil), `Lobby` (salon, lien d'invitation, visibilité), `QrCode` (code QR en SVG), `GameBoard` (table de jeu et fin de partie), `ChatPanel` (bouton et panneau du chat), `RepoTrackers` (version et dernier commit en bas de l'accueil), `Tutorial` (tutoriel, ouvert par un lien discret de l'accueil), `LegalNotice` (mentions légales, lien en pied de l'accueil), `PrivacyPolicy` (politique de confidentialité : données enregistrées, durées, prestataires, droits), `GridView`, `Card` (carte 3D à deux faces), `Scoreboard`, `Modal` (fenêtres), `FitStage` (écran figé mis à l'échelle), `ThemeToggle` (bascule clair / sombre), `icons.tsx` (icônes Lucide des réglages) |
+| `src/components/` | `Home` (accueil et parcours pas à pas), `PublicGames` (liste des parties publiques de l'accueil), `Lobby` (salon, lien d'invitation, visibilité), `QrCode` (code QR en SVG), `GameBoard` (table de jeu et fin de partie), `ChatPanel` (bouton et panneau du chat), `RepoTrackers` (version et dernier commit en bas de l'accueil), `Tutorial` (tutoriel, ouvert par un lien discret de l'accueil), `LegalNotice` (mentions légales, lien en pied de l'accueil), `PrivacyPolicy` (politique de confidentialité : données enregistrées, durées, prestataires, droits), `GridView`, `Card` (carte 3D à deux faces), `Scoreboard`, `Modal` (fenêtres), `Toast` (messages passagers d'erreur ou d'information), `FitStage` (écran figé mis à l'échelle), `ThemeToggle` (bascule clair / sombre), `icons.tsx` (icônes Lucide des réglages) |
 | `src/components/wizard/RuleSteps.tsx` | étapes du parcours de réglages (type de partie, un réglage par écran, score de fin, récapitulatif), partagées par l'accueil et le salon |
 | `src/game/seats.ts` | place de chaque joueur autour de la table (moi en bas, puis l'ordre du tour, dans le sens des aiguilles d'une montre) |
-| `src/rulesInfo.ts` | explications, exemples, étiquettes « officiel » / « variante », préréglages (raccourcis de l'interface) et résumé des réglages |
+| `src/rulesInfo.ts` | explications, exemples, étiquettes « officiel » / « variante », préréglages (raccourcis de l'interface) et nombre d'écarts avec les règles officielles |
 | `src/game/focus.ts` | en portrait, quel adversaire montrer en grand (choisi à la main, sinon celui qui joue, sinon celui qui vient de jouer) |
 | `src/game/logic.ts` | quelle action envoie un clic, consigne à afficher, la partie attend-elle un geste de moi (`awaitingMe`), classement (simple tri des totaux) |
 | `public/` | fichiers servis tels quels : icônes (`favicon.ico`, `favicon.svg`, `apple-touch-icon.png`, `icons/`), image d'aperçu `og-image.png`, manifeste `manifest.webmanifest` et service worker `sw.js` de l'application installable (voir la décision « application installable ») |
 | `src/theme.ts` | thème clair ou sombre : celui du système par défaut, ou le choix gardé dans `localStorage` ; appliqué par `data-theme` sur `<html>` |
-| `src/game/chat.ts` | messages du chat : fusion sans doublon des messages reçus, nombre de non-lus, initiale de l'avatar, regroupement des réactions, double tap |
+| `src/game/players.ts` | initiale de l'avatar d'un joueur (nom nettoyé, émoji gardé entier), partagée par la table, le salon, le chat et les parties publiques |
+| `src/game/chat.ts` | messages du chat : fusion sans doublon des messages reçus, comparaison de deux listes (`sameMessages`), nombre de non-lus, regroupement des réactions, double tap |
 | `src/game/homeCards.ts` | éventail de l'accueil : valeurs de cartes tirées au hasard à chaque visite |
 | `src/game/cardTheme.ts` | thèmes des joueurs : thème d'après le nom, couleurs des cartes et palette de l'écran en variables CSS |
 | `src/gameMessages.ts` | choix du message de fin selon le résultat du joueur, et durée du bandeau de début (les textes sont dans `PLAYER_THEMES`) |
@@ -202,6 +203,7 @@ intentions et affiche la vue reçue. Elle ne calcule aucun score (le tableau aff
 | `src/session.ts` | session de l'onglet (code, jeton, identifiant) dans `sessionStorage`, et parties mémorisées dans `localStorage` pour la reprise |
 | `src/config.ts` | constantes : `POLL_INTERVAL_MS` (2000), `POLL_LOBBY_INTERVAL_MS` (3000), `POLL_IDLE_INTERVAL_MS` (10000), bornes, longueurs |
 | `src/polling.ts` | rythme du polling selon la phase, la visibilité de l'onglet et le flux d'avis |
+| `src/test/fixtures.ts` | données de test partagées (stockage en mémoire, vues et joueurs types) ; importé seulement par les tests |
 
 **Table de jeu (CSS 3D)** : la partie se joue sur une table ovale inclinée en perspective (`rotateX`). Les
 adversaires sont assis autour, à la place calculée par `seats.ts` (un angle sur une ellipse, pour n'importe
@@ -248,6 +250,16 @@ récapitulatif où chaque ligne se modifie d'un clic. On peut revenir en arrièr
 les règles au salon avec le même parcours, dans une fenêtre. Un préréglage n'est qu'un raccourci : le serveur
 reçoit toujours les 7 réglages.
 
+**Tutoriel** : trois sortes d'étapes, `info` (explication), `play` (le joueur fait le geste sur la case entourée)
+et `bot` (Aatish, un ami automatisé, joue son coup). La donne et les coups sont fixes ; `game/tutorialGame.ts`
+vérifie chaque geste sans réseau. L'état affiché est recalculé en rejouant le scénario depuis le début : revenir en
+arrière reste donc juste. Après un geste réussi ou un coup d'Aatish, le tutoriel avance seul après une courte pause ;
+le minuteur est annulé dès que l'étape change.
+
+**Système visuel** (`styles.css`) : thème « nuit » par défaut, fond noir et surfaces séparées par des paliers de gris
+(ni bordure épaisse, ni ombre, ni dégradé), une seule police (Inter). Un seul accent, vert citron, réservé à ce qui
+est actif ou choisi ; les autres couleurs sont celles des cartes. Le thème clair garde les mêmes cartes.
+
 **Icônes** : `lucide-react` (licence ISC). Elles sont décoratives (`aria-hidden`) : un texte, visible ou réservé
 aux lecteurs d'écran, porte toujours l'information.
 
@@ -256,11 +268,25 @@ aux lecteurs d'écran, porte toujours l'information.
 jeton). Le polling continue en secours : toutes les 5 secondes quand le flux est ouvert (présence, avis perdu),
 sinon 2 en partie, 3 au salon, 10 quand l'onglet est caché ou la partie finie (`polling.ts`) ; revenir sur
 l'onglet relit aussitôt. Si la version n'a pas changé,
-la réponse est minimale (`changed: false`) et rien n'est redessiné.
+la réponse est minimale (`changed: false`, la vue n'est même pas calculée par le serveur) et rien n'est redessiné.
+Le flux annonce trois sortes d'avis (`version`, `chat`, `reaction`) ; `EventSource` se reconnecte seul, et un flux
+rouvert relit tout. Une seule lecture à la fois : un avis arrivé pendant une lecture en relance une juste après.
+Sans flux, le chat (50 derniers messages) est relu en même temps que l'état (`Promise.all`). Présence et chat ne
+déclenchent un nouveau rendu que s'ils ont changé (`samePresenceInfo`, `sameMessages`). Version, phase et chat sont
+aussi gardés dans des références React (`useRef`), pour que la boucle de polling les lise sans être relancée.
+Un 401 pendant une partie veut dire que le joueur a été retiré du salon, ou qu'il est parti depuis un autre onglet :
+retour à l'accueil.
+
+**Réveil du serveur** : l'hébergement gratuit (Render) endort le serveur après 15 minutes sans requête, et le réveil
+prend environ une minute. L'interface l'appelle donc dès l'ouverture de l'accueil, avant que le joueur ait choisi.
+
+**Lien d'invitation** : le code lu dans l'adresse ne sert qu'une fois. Il est retiré de l'adresse et oublié dès
+qu'on entre dans une partie ou qu'on la quitte.
 
 **Conflits** : chaque écriture envoie la version connue. En cas de 409 (un autre joueur a joué entre-temps,
 fréquent pendant la mise en place où tous retournent leurs cartes en même temps), l'interface affiche le
-message, relit l'état complet, et le joueur refait son geste.
+message, relit l'état complet, et le joueur refait son geste. Seuls les retournements de la mise en place sont
+rejoués automatiquement (`retry.ts`), tant que le geste reste valable dans la nouvelle vue.
 
 **Session et reprise** : la session de l'onglet vit dans `sessionStorage` (propre à chaque onglet, conservée au
 rechargement : on peut jouer à deux dans deux onglets du même navigateur). Chaque partie rejointe est aussi

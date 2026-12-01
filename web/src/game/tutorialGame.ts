@@ -1,7 +1,5 @@
-// Moteur du tutoriel : une petite manche fixe entre vous et Aatish (un ami automatisé). Il applique les coups un par
-// un et refuse ceux qui ne sont pas permis par les règles de docs/RULES.md (échange, défausse puis retournement,
-// colonne identique). Il ne choisit rien à la place du joueur et ne fait aucun accès réseau : il est pur, donc testable.
 import type { PublicSlot } from "../api/types";
+import { INITIAL_REVEALS } from "../config";
 
 export type Who = "me" | "bot";
 
@@ -43,19 +41,16 @@ export interface TutorialState {
 
 export type ApplyResult = { ok: true; state: TutorialState } | { ok: false; error: string };
 
-/** Nombre de cartes que chaque joueur retourne au début de la manche (docs/RULES.md, « Mise en place »). */
-const SETUP_REVEALS = 2;
-
 function toGrid(columns: number[][]): Grid {
   return columns.map((column) => column.map((value) => ({ value, visible: false })));
 }
 
-/** La donne de la démonstration. Elle est fixe pour que chaque essai se déroule de la même façon.
+/** La donne de la démonstration : colonnes de 3 cartes, de haut en bas, toutes cachées. Elle est fixe pour que
+ * chaque essai se déroule de la même façon.
  * Les coups de Aatish sont écrits dans `tutorial.ts` ; ici, seule la donne compte. */
 export function initialState(): TutorialState {
   return {
     grids: {
-      // Colonnes de 3 cartes, de haut en bas. Toutes cachées au départ.
       me: toGrid([
         [10, 4, 2],
         [9, 9, 5],
@@ -69,7 +64,7 @@ export function initialState(): TutorialState {
         [10, 3, 7],
       ]),
     },
-    setupLeft: { me: SETUP_REVEALS, bot: SETUP_REVEALS },
+    setupLeft: { me: INITIAL_REVEALS, bot: INITIAL_REVEALS },
     pile: [6, 3, 7, 1, 2, 9, 4, 8, 0, 12, -2, 10, 5, 11],
     discard: [12],
     held: null,
@@ -81,7 +76,8 @@ export function slotOf(cell: Cell): PublicSlot {
   return cell.visible ? { kind: "Visible", value: cell.value } : { kind: "Hidden" };
 }
 
-/** Applique un geste de `who` sans modifier `state` (copie). Renvoie une erreur lisible si le geste est refusé. */
+/** Moteur du tutoriel : applique un geste de `who` sans modifier `state` (copie), et renvoie une erreur lisible si
+ * les règles de docs/RULES.md ne le permettent pas. Pur (ni réseau ni hasard), donc testable. */
 export function applyAction(state: TutorialState, who: Who, action: TutorialAction): ApplyResult {
   const next = structuredClone(state);
   const error = mutate(next, who, action);
@@ -104,9 +100,9 @@ function mutate(s: TutorialState, who: Who, action: TutorialAction): string | nu
   }
 }
 
+/** Retournement de la mise en place ; ensuite, on ne retourne une carte qu'après une défausse. */
 function reveal(s: TutorialState, who: Who, column: number, row: number): string | null {
   if (s.held !== null) return "Une carte est en main : échangez-la ou défaussez-la d'abord.";
-  // Après la mise en place, on ne retourne plus une carte librement : seulement après une défausse.
   if (s.setupLeft[who] <= 0) return "La mise en place est terminée pour ce joueur.";
   const cell = s.grids[who][column]?.[row];
   if (cell === undefined) return "Cette case n'existe pas, ou sa colonne est retirée.";
@@ -132,12 +128,12 @@ function takeDiscard(s: TutorialState): string | null {
   return null;
 }
 
+/** Échange la carte en main ; la carte remplacée part sur la défausse, face visible : tout le monde la voit. */
 function swap(s: TutorialState, who: Who, column: number, row: number): string | null {
   const held = s.held;
   if (held === null) return "Aucune carte en main : piochez ou prenez la défausse d'abord.";
   const cell = s.grids[who][column]?.[row];
   if (cell === undefined) return "Cette case n'existe pas, ou sa colonne est retirée.";
-  // La carte remplacée part sur la défausse, face visible : tout le monde la voit.
   s.discard.push(cell.value);
   cell.value = held.value;
   cell.visible = true;
@@ -146,10 +142,11 @@ function swap(s: TutorialState, who: Who, column: number, row: number): string |
   return null;
 }
 
+/** Défausse la carte en main et retourne une carte cachée. Seule une carte piochée peut être défaussée : celle prise
+ * sur la défausse doit être échangée. */
 function discardAndReveal(s: TutorialState, who: Who, column: number, row: number): string | null {
   const held = s.held;
   if (held === null) return "Aucune carte en main : piochez d'abord.";
-  // Règle : on ne peut défausser que la carte piochée. Celle prise sur la défausse doit être échangée.
   if (held.from !== "pile") return "Une carte prise sur la défausse doit être échangée, pas défaussée.";
   const cell = s.grids[who][column]?.[row];
   if (cell === undefined) return "Cette case n'existe pas, ou sa colonne est retirée.";

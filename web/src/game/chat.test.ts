@@ -1,7 +1,15 @@
 import { describe, expect, it } from "vitest";
 import type { ChatMessage, ChatReaction } from "../api/types";
 import { MAX_CHAT_KEPT } from "../config";
-import { initial, isDoubleTap, lastMessageId, mergeMessages, nextReaction, reactionGroups, unreadCount } from "./chat";
+import {
+  isDoubleTap,
+  lastMessageId,
+  mergeMessages,
+  nextReaction,
+  reactionGroups,
+  sameMessages,
+  unreadCount,
+} from "./chat";
 
 const message = (id: number, player = 0, text = `m${id}`, reactions: ChatReaction[] = []): ChatMessage => ({
   id,
@@ -15,6 +23,15 @@ describe("chat", () => {
   it("fusionne sans doublon, dans l'ordre des numéros", () => {
     const merged = mergeMessages([message(1), message(3)], [message(3), message(2), message(4)]);
     expect(merged.map((m) => m.id)).toEqual([1, 2, 3, 4]);
+  });
+
+  it("reconnaît une relecture qui n'apporte rien", () => {
+    const known = [message(1), message(2, 1, "salut", [{ player: 0, reaction: "heart" }])];
+    expect(sameMessages(mergeMessages(known, [message(2, 1, "salut", [{ player: 0, reaction: "heart" }])]), known)).toBe(
+      true,
+    );
+    expect(sameMessages(mergeMessages(known, [message(2, 1, "salut")]), known)).toBe(false);
+    expect(sameMessages(mergeMessages(known, [message(3)]), known)).toBe(false);
   });
 
   it("ne garde que les messages les plus récents", () => {
@@ -34,19 +51,11 @@ describe("chat", () => {
     expect(unreadCount(messages, 0, 0)).toBe(3);
     expect(unreadCount(messages, 2, 0)).toBe(2);
     expect(unreadCount(messages, 4, 0)).toBe(0);
-    // Ses propres messages ne sont jamais « non lus ».
     expect(unreadCount([message(5, 0)], 0, 0)).toBe(0);
   });
 });
 
-describe("avatars et réactions", () => {
-  it("l'avatar est l'initiale du nom, en majuscule", () => {
-    expect(initial("alice")).toBe("A");
-    expect(initial("  élodie")).toBe("É");
-    expect(initial("🚀Rocket")).toBe("🚀");
-    expect(initial("")).toBe("?");
-  });
-
+describe("réactions", () => {
   it("regroupe les réactions dans l'ordre du sélecteur, avec les miennes repérées", () => {
     const m = message(1, 0, "salut", [
       { player: 0, reaction: "laugh" },

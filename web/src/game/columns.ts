@@ -1,8 +1,7 @@
-// Détection des colonnes qui viennent d'être retirées (pour leur animation). Ne décide d'aucune règle :
-// on compare seulement la vue précédente et la nouvelle, reçues du serveur.
 import type { ColumnView } from "../api/types";
 
-/** Colonnes présentes avant et retirées maintenant, avec la valeur de leurs 3 cartes identiques.
+/** Colonnes présentes avant et retirées maintenant (pour leur animation), avec la valeur de leurs 3 cartes
+ * identiques. Ne décide d'aucune règle : compare seulement deux vues reçues du serveur.
  * La valeur est celle qui revient le plus souvent parmi les cartes visibles de l'ancienne colonne : au moins
  * deux d'entre elles avaient déjà la valeur finale (un seul coup change une seule carte). */
 export function clearedColumns(before: ColumnView[] | null, after: ColumnView[]): Map<number, number> {
